@@ -1,0 +1,7 @@
+PySide6>=6.6
+requests>=2.31
+pycryptodomex>=3.19
+pyusb>=1.2.1
+libusb-package>=1.0.26
+pyserial>=3.5
+lz4>=4.3

@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bitfire"
+version = "0.1.0"
+description = "Download official firmware straight from the manufacturer and flash it - macOS & Windows"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "PySide6>=6.6",
+  "requests>=2.31",
+  "pycryptodomex>=3.19",
+  "pyusb>=1.2.1",
+  "libusb-package>=1.0.26",
+  "pyserial>=3.5",
+  "lz4>=4.3",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pyinstaller>=6.3"]
+
+[project.scripts]
+bitfire-cli = "bitfire.cli:main"
+
+[project.gui-scripts]
+bitfire = "bitfire.gui.app:main"
+
+[tool.setuptools.packages.find]
+include = ["bitfire*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
