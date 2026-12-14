@@ -22,41 +22,19 @@ jobs:
 
   package:
     needs: test
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: macos-latest,   arch: arm64, asset: BitFire-macOS-AppleSilicon.zip }
-          # Intel build: x64 Python under Rosetta on an Apple Silicon runner (Intel runners are scarce)
-          - { os: macos-latest,   arch: x64,   asset: BitFire-macOS-Intel.zip }
-          - { os: windows-latest, arch: x64,   asset: BitFire-Windows.exe }
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: { python-version: "3.12", architecture: "${{ matrix.arch }}" }
-      - run: python -c "import platform; print('Building for', platform.machine())"
+        with: { python-version: "3.12" }
       - run: pip install ".[dev]"
       - run: pyinstaller --noconfirm --distpath dist --workpath build packaging/bitfire.spec
-      - name: Sign (ad-hoc) and zip the .app
-        if: runner.os == 'macOS'
-        run: |
-          codesign --force --deep --sign - dist/BitFire.app
-          ditto -c -k --sequesterRsrc --keepParent dist/BitFire.app "${{ matrix.asset }}"
-      - name: Name the .exe
-        if: runner.os == 'Windows'
-        run: Copy-Item dist/BitFire.exe "${{ matrix.asset }}"
-      - name: Smoke test (the app starts)
-        if: runner.os == 'macOS'
-        run: |
-          file dist/BitFire.app/Contents/MacOS/BitFire
-          ./dist/BitFire.app/Contents/MacOS/BitFire & PID=$!
-          sleep 20; kill -0 $PID && echo "BitFire is running" && kill $PID
+      - run: Copy-Item dist/BitFire.exe BitFire-Windows.exe
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.asset }}
-          path: ${{ matrix.asset }}
+          name: BitFire-Windows.exe
+          path: BitFire-Windows.exe
 
   # Every push to main publishes (or refreshes) the release named after bitfire/__init__.py's
   # __version__, e.g. v1.0.0. Bump the version to make a new release.
@@ -82,14 +60,6 @@ jobs:
           generate_release_notes: true
           body: |
             ## Download
-            | Your computer | File |
-            |---|---|
-            | **Windows 10/11** | `BitFire-Windows.exe`, just run it |
-            | **Mac with Apple Silicon (M1–M4)** | `BitFire-macOS-AppleSilicon.zip`, double-click to get **BitFire.app** |
-            | **Intel Mac** | `BitFire-macOS-Intel.zip`, double-click to get **BitFire.app** |
+            **`BitFire-Windows.exe`** for Windows 10/11. Just run it: no installer, no Python.
 
-            No Python and no installer needed.
-
-            **First launch on macOS:** BitFire isn't notarized by Apple yet. Open it once, then go to
-            *System Settings › Privacy & Security* and click **Open Anyway**.
-            **Windows SmartScreen:** click *More info › Run anyway*.
+            If SmartScreen appears, click *More info › Run anyway*.

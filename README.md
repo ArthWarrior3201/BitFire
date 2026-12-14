@@ -1,12 +1,12 @@
 # 🔥 BitFire
 
-**Official firmware, straight from the manufacturer, for macOS and Windows.**
+**Official firmware, straight from the manufacturer, for Windows.**
 
 You pick your manufacturer and enter your model number, and BitFire identifies your phone, shows every newer
 official firmware, downloads it directly from the manufacturer and flashes it over USB.
 
-**[⬇ Download BitFire](https://github.com/ArthWarrior3201/BitFire/releases/latest)**: a Windows `.exe` and a macOS `BitFire.app`.
-Nothing else to install: Python and every library are built in.
+**[⬇ Download BitFire-Windows.exe](https://github.com/ArthWarrior3201/BitFire/releases/latest/download/BitFire-Windows.exe)** for Windows 10/11.
+Nothing to install: just run the `.exe`. Older versions are on the [releases page](https://github.com/ArthWarrior3201/BitFire/releases).
 
 | Step | What happens |
 |---|---|
@@ -64,28 +64,18 @@ allowed. Samsung usually keeps only the **newest** build downloadable, so older 
 
 Back up first either way.
 
-## Install
+## Install (Windows 10/11)
 
-Grab the latest **[release](https://github.com/ArthWarrior3201/BitFire/releases/latest)** (or use the project website):
-
-| Computer | File |
-|---|---|
-| Windows 10/11 | `BitFire-Windows.exe`: just run it |
-| Mac, Apple Silicon | `BitFire-macOS-AppleSilicon.zip`: double-click it to get `BitFire.app` |
-| Intel Mac | `BitFire-macOS-Intel.zip`: double-click it to get `BitFire.app` |
-
-**macOS:** BitFire isn't notarized by Apple yet. Open it once, then go to *System Settings › Privacy & Security* and click
-**Open Anyway**. No drivers are needed. (A GitHub release can't hold a bare `.app` folder, so the `.app` comes zipped.
-macOS unzips it with a double-click, and there's no `.dmg`.)
-
-**Windows:** if SmartScreen appears, click *More info › Run anyway*.
-
-**Windows:**
-1. Install the **Samsung USB Driver for Mobile Phones** (from Samsung's developer site). Reading the phone over USB needs it.
-2. For flashing, the phone **in Download mode** needs the WinUSB driver so that libusb can talk to it.
+1. Download **[BitFire-Windows.exe](https://github.com/ArthWarrior3201/BitFire/releases/latest/download/BitFire-Windows.exe)**
+   (or any older version from the [releases page](https://github.com/ArthWarrior3201/BitFire/releases)) and run it.
+   No installer and no Python. If SmartScreen appears, click *More info › Run anyway*.
+2. Install the **Samsung USB Driver for Mobile Phones** (from Samsung's developer site). Reading the phone over USB needs it.
+3. For flashing, the phone **in Download mode** needs the WinUSB driver so BitFire can talk to it.
    Put the phone in Download mode, run [Zadig](https://zadig.akeo.ie/), choose *Options › List all devices*, select
    the Samsung device (`04E8:685D`), pick **WinUSB** and click *Replace driver*. You only do this once.
    Close Odin and Smart Switch while BitFire is flashing.
+
+macOS is not supported.
 
 ### Putting the phone in Download mode (current Samsung phones)
 1. Turn the phone off and unplug it.
@@ -99,7 +89,7 @@ python3 -m venv .venv
 ```
 
 ```bash
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
+.venv\Scripts\activate
 ```
 
 ```bash
@@ -115,13 +105,13 @@ pytest -q                        # run the tests
 ```
 
 ```bash
-pyinstaller packaging/bitfire.spec   # build BitFire.app / BitFire.exe into dist/
+pyinstaller packaging/bitfire.spec   # build dist/BitFire.exe (run on Windows)
 ```
 
 ### Releases and website
-Pushing to `main` makes GitHub Actions build the Windows `.exe` and both macOS apps, and publish them as a
+Pushing to `main` makes GitHub Actions build `BitFire-Windows.exe` and publish it as a
 GitHub Release named after `__version__` in `bitfire/__init__.py` (bump it for a new release). The website in `docs/` (GitHub Pages: *Settings › Pages › Deploy from a branch › `main` / `/docs`*)
-always links to the latest release.
+shows the latest version, links to its `.exe`, and lists every older version for download.
 
 ### Command line
 ```bash
