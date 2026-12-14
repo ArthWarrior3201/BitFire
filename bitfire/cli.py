@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 import threading
 
@@ -47,22 +46,14 @@ def cmd_download(a) -> int:
         return 2
     client = fus.FUSClient()
     info = client.binary_inform(target, model, a.csc, a.imei)
-    os.makedirs(a.out, exist_ok=True)
-    enc = os.path.join(a.out, info.filename)
     print(f"Downloading {info.filename} ({info.size / 1e9:.2f} GB) from Samsung…")
-    client.download(info, enc, lambda d, t: _bar(d, t, "Download"))
-    zip_path = enc.rsplit(".", 1)[0]
-    fus.decrypt_file(enc, zip_path, info.decryption_key, lambda d, t: _bar(d, t, "Decrypt "))
-    folder = os.path.join(a.out, f"{model}_{a.csc}_{info.version.split('/')[0]}")
-    package.extract_firmware_zip(zip_path, folder, lambda d, t: _bar(d, t, "Extract "))
-    os.remove(enc)
-    os.remove(zip_path)
-    print(f"Firmware ready in {folder}")
+    zip_path = fus.fetch_firmware(client, info, a.out, lambda d, t, l: _bar(d, t, l.ljust(11)))
+    print(f"Firmware ready: {zip_path}\nFlash it with:  bitfire cli flash \"{zip_path}\"")
     return 0
 
 
 def cmd_flash(a) -> int:
-    pkg = package.FirmwarePackage.from_folder(a.folder)
+    pkg = package.FirmwarePackage.load(a.firmware)
     plan = pkg.plan(keep_data=not a.erase)
     print("REMINDER: Samsung Auto Blocker must be OFF (Settings > Security and privacy > Auto Blocker).")
     if a.erase and input("Erase ALL data on the phone? Type ERASE: ").strip() != "ERASE":
@@ -84,16 +75,16 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("detect", help="read model/CSC/IMEI/firmware from a connected phone")
     c = sub.add_parser("check", help="list newer official firmware")
-    for sp in (c, d := sub.add_parser("download", help="download + decrypt + unpack firmware")):
+    for sp in (c, d := sub.add_parser("download", help="download firmware from Samsung into a ready-to-flash .zip")):
         sp.add_argument("-m", "--model", required=True)
         sp.add_argument("-r", "--csc", required=True)
         sp.add_argument("-c", "--current", required=True, help="current build, e.g. S928BXXU1AXB5")
     d.add_argument("-i", "--imei", required=True, help="phone IMEI (dial *#06#) or serial number")
     d.add_argument("-v", "--version", help="version to fetch (default: latest)")
     d.add_argument("-o", "--out", default=".")
-    f = sub.add_parser("flash", help="flash an unpacked firmware folder")
-    f.add_argument("folder")
-    f.add_argument("--erase", action="store_true", help="use CSC (wipes data) instead of HOME_CSC")
+    f = sub.add_parser("flash", help="flash the official firmware .zip (or a folder of .tar.md5 files)")
+    f.add_argument("firmware")
+    f.add_argument("--erase", action="store_true", help="factory reset: use CSC_OXM instead of HOME_CSC")
     a = p.parse_args(argv)
     try:
         return {"detect": cmd_detect, "check": cmd_check, "download": cmd_download, "flash": cmd_flash}[a.cmd](a)

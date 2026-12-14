@@ -5,11 +5,14 @@
 You pick your manufacturer and enter your model number, and BitFire identifies your phone, shows every newer
 official firmware, downloads it directly from the manufacturer and flashes it over USB.
 
+**[⬇ Download BitFire](https://github.com/ArthWarrior3201/BitFire/releases/latest)**: a Windows `.exe` and a macOS `BitFire.app`.
+Nothing else to install: Python and every library are built in.
+
 | Step | What happens |
 |---|---|
-| **1 · Device** | Pick the manufacturer, type the model (e.g. `sm s928b` → `SM-S928B`). Click **Read from phone over USB** and BitFire fills in the CSC region, IMEI and installed firmware. You can also type them in. |
-| **2 · Updates** | BitFire asks Samsung for the firmware list and shows **only builds newer than yours**, never a downgrade and never a lower bootloader revision. Select one and press **Download**. It downloads from Samsung's server (resumable), checks the MD5, decrypts and unpacks into `BL / AP / CP / CSC / HOME_CSC`. |
-| **3 · Flash** | Choose the firmware folder or files, then choose **Keep my data** (flashes `HOME_CSC`) or **Erase everything** (flashes `CSC`). Confirm Auto Blocker is off, press **Flash**, put the phone in Download mode, and BitFire flashes it and reboots it. |
+| **1 · Device** | Pick the manufacturer, type the model (e.g. `sm s928b` → `SM-S928B`). Click **Detect phone** and BitFire fills in the CSC region, IMEI and installed firmware. You can also type them in. Any CSC works, and 175 are built in and searchable by country or carrier. |
+| **2 · Updates** | BitFire asks Samsung for the firmware list and shows **only builds newer than yours**, never a downgrade and never a lower bootloader revision. **Download** fetches the encrypted `.enc4` straight from Samsung (resumable, MD5-checked), turns it into a ready-to-flash `.zip`, and deletes the `.enc4`. |
+| **3 · Flash** | Drop the `.zip` on the Flash screen. Nothing to unzip or decrypt. BitFire asks **"Do you want a factory reset?"** **No** flashes `BL + AP + CP + HOME_CSC` and keeps your data. **Yes** flashes `BL + AP + CP + CSC_OXM` and wipes the phone. Confirm Auto Blocker is off, press **Flash**, put the phone in Download mode, and BitFire flashes it straight from the zip and reboots it. |
 
 ## Supported manufacturers
 
@@ -63,11 +66,19 @@ Back up first either way.
 
 ## Install
 
-Download the latest build from the **Actions** tab (artifacts `BitFire-macOS-AppleSilicon`, `BitFire-macOS-Intel`,
-`BitFire-Windows`), or build it yourself (below).
+Grab the latest **[release](https://github.com/ArthWarrior3201/BitFire/releases/latest)** (or use the project website):
 
-**macOS:** unzip and open `BitFire.app`. It is not code-signed yet, so the first time you need to right-click it and choose
-**Open**. No drivers are needed.
+| Computer | File |
+|---|---|
+| Windows 10/11 | `BitFire-Windows.exe`: just run it |
+| Mac, Apple Silicon | `BitFire-macOS-AppleSilicon.zip`: double-click it to get `BitFire.app` |
+| Intel Mac | `BitFire-macOS-Intel.zip`: double-click it to get `BitFire.app` |
+
+**macOS:** BitFire isn't notarized by Apple yet. Open it once, then go to *System Settings › Privacy & Security* and click
+**Open Anyway**. No drivers are needed. (A GitHub release can't hold a bare `.app` folder, so the `.app` comes zipped.
+macOS unzips it with a double-click, and there's no `.dmg`.)
+
+**Windows:** if SmartScreen appears, click *More info › Run anyway*.
 
 **Windows:**
 1. Install the **Samsung USB Driver for Mobile Phones** (from Samsung's developer site). Reading the phone over USB needs it.
@@ -107,6 +118,11 @@ pytest -q                        # run the tests
 pyinstaller packaging/bitfire.spec   # build BitFire.app / BitFire.exe into dist/
 ```
 
+### Releases and website
+Pushing a tag like `v1.0.1` makes GitHub Actions build the Windows `.exe` and both macOS apps, and publish them as a
+GitHub Release. The website in `docs/` (GitHub Pages: *Settings › Pages › Deploy from a branch › `main` / `/docs`*)
+always links to the latest release.
+
 ### Command line
 ```bash
 python -m bitfire cli detect
@@ -121,7 +137,7 @@ python -m bitfire cli download -m SM-S928B -r EUX -c S928BXXU3AXK1 -i <your IMEI
 ```
 
 ```bash
-python -m bitfire cli flash ~/Downloads/BitFire/SM-S928B_EUX_S928BXXU4BYC1          # keeps data (HOME_CSC)
+python -m bitfire cli flash ~/Downloads/BitFire/SM-S928B_2_20250301_S928BXXU4BYC1.zip            # keeps data (HOME_CSC)
 ```
 
 ## How it works
@@ -131,7 +147,8 @@ python -m bitfire cli flash ~/Downloads/BitFire/SM-S928B_EUX_S928BXXU4BYC1      
 | `bitfire/samsung/versions.py` | Parses build numbers (`S928BXXU3AXK1` → bootloader 3, Nov 2024, build 1), reads Samsung's public `version.xml` and keeps only upgrades. |
 | `bitfire/samsung/fus.py` | Samsung FUS client: nonce/auth signing, `BinaryInform` / `BinaryInit`, resumable download, MD5 check, ENC4/ENC2 decryption. |
 | `bitfire/samsung/device.py` | Reads phone identity over the USB modem port (`AT+DEVCONINFO`) and detects Download mode (`04E8:6601/685D/68C3`). |
-| `bitfire/samsung/package.py` | Classifies BL/AP/CP/CSC/HOME_CSC, verifies `.tar.md5`, builds the flash plan. |
+| `bitfire/samsung/package.py` | Opens the official `.zip` and reads BL/AP/CP/CSC/HOME_CSC directly from it (no extraction), verifies `.tar.md5`, builds the flash plan. |
+| `bitfire/samsung/csc.py` | Searchable list of Samsung CSC codes (any code is accepted). |
 | `bitfire/samsung/pit.py` | Parses the phone's partition table. |
 | `bitfire/samsung/odin.py` | Odin download-mode protocol over libusb: handshake, session, PIT dump, sequenced file transfer and reboot. `.lz4` images are decompressed on the fly. |
 | `bitfire/gui/` | PySide6 desktop app. |

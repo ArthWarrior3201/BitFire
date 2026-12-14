@@ -5,39 +5,45 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import time
 import traceback
 
-from PySide6.QtCore import QSettings, Qt, QThread, Signal
-from PySide6.QtGui import QFont, QStandardItem, QStandardItemModel
+from PySide6.QtCore import QRectF, QSettings, Qt, QThread, Signal
+from PySide6.QtGui import (QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPen, QPixmap, QStandardItem,
+                           QStandardItemModel)
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QGroupBox,
+    QApplication, QButtonGroup, QCheckBox, QComboBox, QCompleter, QFileDialog, QFrame, QGridLayout,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox,
-    QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QScrollArea, QTabWidget, QTreeWidget,
-    QTreeWidgetItem, QVBoxLayout, QWidget,
+    QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QStackedWidget, QTreeWidget, QTreeWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
 from .. import APP_NAME, __version__
+from ..samsung import csc as csc_codes
 from ..samsung import device, fus, odin, package, versions
+from . import icon
 from .style import STYLE
 
 MANUFACTURERS = [
     ("Samsung", None),
-    ("Google Pixel", "Google publishes factory images, but flashing them needs an unlocked bootloader. Not supported yet."),
-    ("Motorola", "Motorola has no public firmware server. Not supported."),
-    ("OnePlus / OPPO", "No public firmware server with per-device verification. Not supported yet."),
-    ("Xiaomi", "Xiaomi's tools need a Mi account authorisation. Not supported yet."),
+    ("Google Pixel", "Coming later: Pixel factory images need an unlocked bootloader to flash."),
+    ("Motorola", "Not available: Motorola has no public firmware server."),
+    ("OnePlus / OPPO / realme", "Not available: no public, per-device firmware server."),
+    ("Xiaomi / Redmi / POCO", "Not available: Xiaomi's flash tools need Mi-account authorisation."),
+    ("Huawei / Honor", "Not available: firmware needs a carrier-signed authorisation."),
+    ("Sony / Nokia / LG / others", "Not available: no public firmware server."),
 ]
 
-DOWNLOAD_MODE_HELP = (
-    "<b>Put the phone in Download mode:</b><ol>"
-    "<li>Turn the phone <b>off</b> and unplug it.</li>"
-    "<li>Hold <b>Volume Up + Volume Down</b> together and plug the USB cable into this computer.</li>"
-    "<li>When the blue warning screen appears, press <b>Volume Up</b> to continue.</li></ol>"
-    "BitFire will start flashing as soon as it sees the phone."
+DOWNLOAD_MODE_STEPS = (
+    "<b>Put the phone in Download mode</b><br>"
+    "1 · Turn the phone <b>off</b> and unplug it.<br>"
+    "2 · Hold <b>Volume Up + Volume Down</b> and plug the USB cable into this computer.<br>"
+    "3 · On the blue warning screen press <b>Volume Up</b>.<br>"
+    "<span style='color:#8f929b'>BitFire starts automatically as soon as it sees the phone.</span>"
 )
 
 
-# --------------------------------------------------------------------------- worker
+# --------------------------------------------------------------------------- helpers
 
 class Worker(QThread):
     progress = Signal(object, object, str)
@@ -52,8 +58,7 @@ class Worker(QThread):
 
     def run(self):
         try:
-            result = self.fn(self, *self.args)
-            self.done.emit(result)
+            self.done.emit(self.fn(self, *self.args))
         except Exception as e:  # noqa: BLE001 - surfaced to the user
             if not isinstance(e, (fus.FUSError, fus.Cancelled, device.DeviceError, versions.VersionError,
                                   package.PackageError, odin.OdinError)):
@@ -61,11 +66,38 @@ class Worker(QThread):
             self.failed.emit(str(e) or e.__class__.__name__)
 
 
+class RateMeter:
+    """Speed + time-left text for progress bars."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.t0, self.b0, self.speed = None, 0, 0.0
+
+    def text(self, done: int, total: int) -> str:
+        now = time.monotonic()
+        if self.t0 is None:
+            self.t0, self.b0 = now, done
+            return ""
+        dt = now - self.t0
+        if dt < 0.8:
+            return ""
+        self.speed = (done - self.b0) / dt
+        if self.speed <= 0:
+            return ""
+        left = (total - done) / self.speed
+        m, s = divmod(int(left), 60)
+        h, m = divmod(m, 60)
+        eta = f"{h}h {m:02d}m" if h else (f"{m}m {s:02d}s" if m else f"{s}s")
+        return f"{self.speed / 1e6:.1f} MB/s · {eta} left"
+
+
 def _gb(n: int | None) -> str:
     return f"{n / 1e9:.2f} GB" if n else ""
 
 
-def _banner(html: str, kind: str = "info") -> QLabel:
+def banner(html: str, kind: str = "info") -> QLabel:
     lab = QLabel(html)
     lab.setWordWrap(True)
     lab.setTextFormat(Qt.RichText)
@@ -74,16 +106,73 @@ def _banner(html: str, kind: str = "info") -> QLabel:
     return lab
 
 
+def label(text: str, name: str = "", wrap: bool = False) -> QLabel:
+    lab = QLabel(text)
+    if name:
+        lab.setObjectName(name)
+    lab.setWordWrap(wrap)
+    return lab
+
+
+def button(text: str, name: str = "secondary", slot=None) -> QPushButton:
+    b = QPushButton(text)
+    b.setObjectName(name)
+    b.setCursor(Qt.PointingHandCursor)
+    if slot:
+        b.clicked.connect(slot)
+    return b
+
+
+def card(name: str = "card") -> tuple[QFrame, QVBoxLayout]:
+    f = QFrame()
+    f.setObjectName(name)
+    lay = QVBoxLayout(f)
+    lay.setContentsMargins(20, 18, 20, 18)
+    lay.setSpacing(10)
+    return f, lay
+
+
+def restyle(w: QWidget) -> None:
+    w.style().unpolish(w)
+    w.style().polish(w)
+
+
+def app_icon() -> QIcon:
+    path = os.path.join(os.path.dirname(__file__), "assets", "icon.png")
+    if os.path.exists(path):
+        return QIcon(path)
+    return QIcon(QPixmap.fromImage(icon.render(256)))
+
+
+class Page(QWidget):
+    """Scrollable page with a title and subtitle."""
+
+    def __init__(self, title: str, subtitle: str):
+        super().__init__()
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        body = QWidget()
+        body.setObjectName("page")
+        scroll.setWidget(body)
+        outer.addWidget(scroll)
+        self.lay = QVBoxLayout(body)
+        self.lay.setContentsMargins(36, 30, 36, 30)
+        self.lay.setSpacing(16)
+        self.lay.addWidget(label(title, "h1"))
+        self.lay.addWidget(label(subtitle, "sub", wrap=True))
+
+
 # --------------------------------------------------------------------------- state
 
 class PhoneState:
     def __init__(self):
-        self.manufacturer = "Samsung"
         self.model = ""
         self.csc = ""
         self.device_id = ""
-        self.current = ""      # full or PDA-only firmware string
-        self.firmware_folder = ""
+        self.current = ""
 
     def current_build(self) -> versions.BuildVersion | None:
         try:
@@ -92,79 +181,100 @@ class PhoneState:
             return None
 
 
-# --------------------------------------------------------------------------- tabs
+# --------------------------------------------------------------------------- 1 · device
 
-class DeviceTab(QWidget):
+class DevicePage(Page):
     ready = Signal()
 
-    def __init__(self, state: PhoneState):
-        super().__init__()
-        self.state = state
+    def __init__(self, state: PhoneState, settings: QSettings):
+        super().__init__("Your phone", "Pick the manufacturer and model. Connect the phone and BitFire "
+                                       "reads everything else for you.")
+        self.state, self.settings = state, settings
         self.worker: Worker | None = None
-        lay = QVBoxLayout(self)
-        lay.setSpacing(14)
 
-        title = QLabel("Your phone")
-        title.setObjectName("h1")
-        lay.addWidget(title)
+        hero, hl = card("hero")
+        row = QHBoxLayout()
+        txt = QVBoxLayout()
+        txt.addWidget(label("⚡  Detect over USB", "h2"))
+        txt.addWidget(label("Phone on and unlocked, USB cable plugged in, Auto Blocker off. "
+                            "Fills in the model, CSC, IMEI and installed firmware.", "muted", wrap=True))
+        row.addLayout(txt, 1)
+        self.read_btn = button("Detect phone", "primary", self.read_usb)
+        row.addWidget(self.read_btn, 0, Qt.AlignVCenter)
+        hl.addLayout(row)
+        self.status = label("", "muted", wrap=True)
+        hl.addWidget(self.status)
+        self.lay.addWidget(hero)
 
-        form_box = QGroupBox()
-        form = QFormLayout(form_box)
-        form.setLabelAlignment(Qt.AlignRight)
+        form_card, fl = card()
+        fl.addWidget(label("PHONE DETAILS", "section"))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(6)
 
         self.maker = QComboBox()
         model = QStandardItemModel()
         for name, reason in MANUFACTURERS:
-            it = QStandardItem(name if reason is None else f"{name}  (not supported)")
-            it.setData(reason)
+            it = QStandardItem(name if reason is None else f"{name}  ·  unavailable")
             it.setEnabled(reason is None)
             if reason:
                 it.setToolTip(reason)
             model.appendRow(it)
         self.maker.setModel(model)
-        form.addRow("Manufacturer", self.maker)
 
-        self.model = QLineEdit()
-        self.model.setPlaceholderText("e.g. SM-S928B  (Settings › About phone › Model number)")
-        form.addRow("Model number", self.model)
+        self.model = QLineEdit(settings.value("model", ""))
+        self.model.setPlaceholderText("e.g. SM-S928B")
 
-        self.csc = QLineEdit()
-        self.csc.setPlaceholderText("e.g. EUX, XAA, INS, BTU  (filled in automatically over USB)")
-        self.csc.setMaxLength(3)
-        form.addRow("CSC region", self.csc)
+        self.csc = QComboBox()
+        self.csc.setEditable(True)
+        self.csc.setInsertPolicy(QComboBox.NoInsert)
+        for code in sorted(csc_codes.CSC_CODES):
+            self.csc.addItem(csc_codes.label(code), code)
+        comp = QCompleter(self.csc.model(), self)
+        comp.setFilterMode(Qt.MatchContains)
+        comp.setCaseSensitivity(Qt.CaseInsensitive)
+        self.csc.setCompleter(comp)
+        self.csc.lineEdit().setPlaceholderText("Search country or code, e.g. EUX, India, Verizon…")
+        self.csc.setCurrentIndex(-1)
+        saved = settings.value("csc", "")
+        if saved:
+            self.csc.setEditText(csc_codes.label(saved))
 
         self.imei = QLineEdit()
-        self.imei.setPlaceholderText("15 digits - dial *#06# (Wi-Fi-only models: serial number)")
-        form.addRow("IMEI", self.imei)
-
+        self.imei.setPlaceholderText("15 digits · dial *#06#")
         self.current = QLineEdit()
-        self.current.setPlaceholderText("e.g. S928BXXU3AXK1  (Settings › About phone › Software information › Build number)")
-        form.addRow("Installed firmware", self.current)
-        lay.addWidget(form_box)
+        self.current.setPlaceholderText("e.g. S928BXXU3AXK1")
+
+        fields = [
+            ("Manufacturer", self.maker, ""),
+            ("Model number", self.model, "Settings › About phone › Model number"),
+            ("CSC region", self.csc, f"Any CSC works - {len(csc_codes.CSC_CODES)} listed, or type your own"),
+            ("IMEI", self.imei, "Dial *#06#. Wi-Fi-only models: use the serial number. Sent only to Samsung."),
+            ("Installed firmware", self.current, "Settings › About phone › Software information › Build number"),
+        ]
+        for i, (name, w, hint) in enumerate(fields):
+            grid.addWidget(label(name, "muted"), i * 2, 0, Qt.AlignRight | Qt.AlignVCenter)
+            grid.addWidget(w, i * 2, 1)
+            if hint:
+                grid.addWidget(label(hint, "tiny"), i * 2 + 1, 1)
+        grid.setColumnStretch(1, 1)
+        fl.addLayout(grid)
+        self.lay.addWidget(form_card)
 
         row = QHBoxLayout()
-        self.read_btn = QPushButton("⚡  Read from phone over USB")
-        self.read_btn.setObjectName("secondary")
-        self.read_btn.clicked.connect(self.read_usb)
-        row.addWidget(self.read_btn)
         row.addStretch()
-        self.next_btn = QPushButton("Find updates  →")
-        self.next_btn.setObjectName("primary")
-        self.next_btn.clicked.connect(self.submit)
-        row.addWidget(self.next_btn)
-        lay.addLayout(row)
+        row.addWidget(button("Find updates  →", "big", self.submit))
+        self.lay.addLayout(row)
 
-        self.status = QLabel("")
-        self.status.setWordWrap(True)
-        lay.addWidget(self.status)
+        self.lay.addWidget(banner(
+            "<b>Why the IMEI?</b> Samsung's update server only hands out firmware for a real phone "
+            "(model + region + IMEI). Samsung never reveals an IMEI from a model number, so BitFire reads "
+            "it from the phone over USB, or you type it in."))
+        self.lay.addStretch()
 
-        lay.addWidget(_banner(
-            "<b>Why the IMEI?</b> Samsung's update server only hands out firmware for a real phone, "
-            "identified by model + region + IMEI. Samsung does not give out a phone's IMEI from its "
-            "model number, so BitFire reads it from your phone over USB (phone on, unlocked, "
-            "<b>Auto Blocker off</b>), or you type it in. Dial <b>*#06#</b> to see it. "
-            "It is sent only to Samsung."))
-        lay.addStretch()
+    def csc_code(self) -> str:
+        text = self.csc.currentText().strip().upper()
+        return text.split()[0] if text else ""
 
     def read_usb(self):
         self.read_btn.setEnabled(False)
@@ -177,10 +287,10 @@ class DeviceTab(QWidget):
     def _got_info(self, info: device.PhoneInfo):
         self.read_btn.setEnabled(True)
         self.model.setText(info.model)
-        self.csc.setText(info.csc)
+        self.csc.setEditText(csc_codes.label(info.csc))
         self.imei.setText(info.device_id)
         self.current.setText(info.firmware)
-        self.status.setText(f"✓ Read {info.model} on {info.port}")
+        self.status.setText(f"✅  Found {info.model} ({info.csc}) - running {info.firmware.split('/')[0]}")
 
     def _usb_failed(self, msg: str):
         self.read_btn.setEnabled(True)
@@ -191,117 +301,121 @@ class DeviceTab(QWidget):
         try:
             model = versions.normalize_model(self.model.text())
             self.model.setText(model)
-            csc = self.csc.text().strip().upper()
+            csc = self.csc_code()
             if len(csc) != 3 or not csc.isalnum():
-                raise versions.VersionError("Enter the 3-letter CSC region (e.g. EUX). Reading the phone over USB fills it in.")
+                raise versions.VersionError("Choose or type the 3-character CSC region (e.g. EUX).")
             dev_id = fus.validate_device_id(self.imei.text())
             current = self.current.text().strip().upper()
+            if not current:
+                raise versions.VersionError("Enter the installed firmware build number "
+                                            "(or click Detect phone), so BitFire only offers upgrades.")
             versions.FirmwareVersion.parse(current).build  # validates
         except (versions.VersionError, fus.FUSError) as e:
             QMessageBox.warning(self, APP_NAME, str(e))
             return
+        self.settings.setValue("model", model)
+        self.settings.setValue("csc", csc)
         self.state.model, self.state.csc, self.state.device_id, self.state.current = model, csc, dev_id, current
         self.ready.emit()
 
 
-class UpdatesTab(QWidget):
+# --------------------------------------------------------------------------- 2 · updates
+
+class UpdatesPage(Page):
     firmware_ready = Signal(str)
 
     def __init__(self, state: PhoneState, settings: QSettings):
-        super().__init__()
-        self.state = state
-        self.settings = settings
+        super().__init__("Official updates", "Only firmware newer than yours, straight from Samsung's servers.")
+        self.state, self.settings = state, settings
         self.worker: Worker | None = None
         self.candidates: list[versions.UpdateCandidate] = []
-        lay = QVBoxLayout(self)
-        lay.setSpacing(12)
+        self.meter = RateMeter()
 
-        title = QLabel("Official updates")
-        title.setObjectName("h1")
-        lay.addWidget(title)
-        self.summary = QLabel("Fill in the Device tab first.")
-        self.summary.setObjectName("muted")
-        lay.addWidget(self.summary)
-
-        lay.addWidget(_banner(
-            "Only firmware <b>newer</b> than what is on your phone is listed - never a downgrade, and "
-            "never a lower bootloader revision. Files come directly from Samsung's servers. "
-            "Samsung usually keeps only the newest build downloadable; older ones show as "
-            "<i>no longer served</i>."))
+        self.summary = label("Fill in your phone first.", "chip")
+        row = QHBoxLayout()
+        row.addWidget(self.summary)
+        row.addStretch()
+        self.check_btn = button("↻  Check again", "secondary", self.check)
+        row.addWidget(self.check_btn)
+        self.lay.addLayout(row)
 
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Build", "Android / One UI", "Released", "Size", "Status"])
         self.tree.setRootIsDecorated(False)
+        self.tree.setMinimumHeight(220)
         self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.tree.setColumnWidth(1, 190)
+        self.tree.setColumnWidth(2, 100)
+        self.tree.setColumnWidth(3, 100)
         self.tree.itemSelectionChanged.connect(self._sel_changed)
-        lay.addWidget(self.tree, 1)
+        self.lay.addWidget(self.tree)
 
-        row = QHBoxLayout()
-        self.check_btn = QPushButton("Check for updates")
-        self.check_btn.setObjectName("secondary")
-        self.check_btn.clicked.connect(self.check)
-        row.addWidget(self.check_btn)
-        row.addStretch()
-        self.folder_btn = QPushButton("Save to…")
-        self.folder_btn.setObjectName("secondary")
-        self.folder_btn.clicked.connect(self.pick_folder)
-        row.addWidget(self.folder_btn)
-        self.dl_btn = QPushButton("⬇  Download")
-        self.dl_btn.setObjectName("primary")
-        self.dl_btn.setEnabled(False)
-        self.dl_btn.clicked.connect(self.download)
-        row.addWidget(self.dl_btn)
-        self.stop_btn = QPushButton("Pause")
-        self.stop_btn.setObjectName("secondary")
-        self.stop_btn.setEnabled(False)
-        self.stop_btn.clicked.connect(lambda: self.worker and self.worker.cancel.set())
-        row.addWidget(self.stop_btn)
-        lay.addLayout(row)
-
+        dl_card, dl = card()
+        r = QHBoxLayout()
+        self.dest = label("", "muted")
+        r.addWidget(self.dest, 1)
+        r.addWidget(button("Change folder", "link", self.pick_folder))
+        dl.addLayout(r)
         self.bar = QProgressBar()
-        self.bar.setTextVisible(True)
-        lay.addWidget(self.bar)
-        self.status = QLabel("")
-        self.status.setWordWrap(True)
-        lay.addWidget(self.status)
+        self.bar.setFormat("")
+        dl.addWidget(self.bar)
+        r = QHBoxLayout()
+        self.status = label("", "muted", wrap=True)
+        r.addWidget(self.status, 1)
+        self.stop_btn = button("Pause", "secondary", lambda: self.worker and self.worker.cancel.set())
+        self.stop_btn.setEnabled(False)
+        r.addWidget(self.stop_btn)
+        self.dl_btn = button("⬇  Download", "big", self.download)
+        self.dl_btn.setEnabled(False)
+        r.addWidget(self.dl_btn)
+        dl.addLayout(r)
+        self.lay.addWidget(dl_card)
+        self._show_dest()
+
+        self.lay.addWidget(banner(
+            "Never a downgrade: older builds and lower bootloader revisions are never offered. "
+            "Samsung usually keeps only the newest build downloadable; older ones show as "
+            "<i>no longer served</i>. The download arrives encrypted (<code>.enc4</code>); BitFire turns "
+            "it into a ready-to-flash <code>.zip</code> and deletes the <code>.enc4</code>."))
+        self.lay.addStretch()
 
     @property
     def out_dir(self) -> str:
-        default = os.path.join(os.path.expanduser("~"), "Downloads", "BitFire")
-        return self.settings.value("download_dir", default)
+        return self.settings.value("download_dir", os.path.join(os.path.expanduser("~"), "Downloads", "BitFire"))
+
+    def _show_dest(self):
+        self.dest.setText(f"📁  Saves to  {self.out_dir}")
 
     def pick_folder(self):
         d = QFileDialog.getExistingDirectory(self, "Save firmware to", self.out_dir)
         if d:
             self.settings.setValue("download_dir", d)
-            self.status.setText(f"Firmware will be saved in {d}")
+            self._show_dest()
 
     def refresh_summary(self):
         s = self.state
-        self.summary.setText(f"{s.model}  ·  {s.csc}  ·  installed: {s.current.split('/')[0]}")
+        self.summary.setText(f"{s.model}  ·  {s.csc}  ·  installed {s.current.split('/')[0]}")
 
     def _busy(self, busy: bool):
         self.check_btn.setEnabled(not busy)
-        self.dl_btn.setEnabled(not busy and self._selected() is not None)
         self.stop_btn.setEnabled(busy)
-        self.folder_btn.setEnabled(not busy)
+        c = self._selected()
+        self.dl_btn.setEnabled(not busy and c is not None and c.available is not False)
 
     def _selected(self) -> versions.UpdateCandidate | None:
         items = self.tree.selectedItems()
-        if not items:
-            return None
-        return self.candidates[self.tree.indexOfTopLevelItem(items[0])]
+        return self.candidates[self.tree.indexOfTopLevelItem(items[0])] if items else None
 
     def _sel_changed(self):
-        c = self._selected()
-        self.dl_btn.setEnabled(c is not None and c.available is not False and
-                               not (self.worker and self.worker.isRunning()))
+        self._busy(bool(self.worker and self.worker.isRunning()))
 
     def check(self):
+        if not self.state.model:
+            return
         self.refresh_summary()
         s = self.state
         self.tree.clear()
+        self.candidates = []
         self.status.setText("Asking Samsung for the firmware list…")
         self.bar.setRange(0, 0)
         self._busy(True)
@@ -309,15 +423,14 @@ class UpdatesTab(QWidget):
         def job(w: Worker):
             xml = versions.fetch_version_xml(s.model, s.csc)
             cands = versions.list_upgrades(s.current, xml)
-            if not cands:
-                return cands
-            client = fus.FUSClient()
-            for c in cands[:10]:
-                try:
-                    info = client.binary_inform(c.version, s.model, s.csc, s.device_id)
-                    c.available, c.size_bytes = True, info.size
-                except fus.FUSError as e:
-                    c.available, c.note = False, str(e)
+            if cands:
+                client = fus.FUSClient()
+                for c in cands[:10]:
+                    try:
+                        info = client.binary_inform(c.version, s.model, s.csc, s.device_id)
+                        c.available, c.size_bytes = True, info.size
+                    except fus.FUSError as e:
+                        c.available, c.note = False, str(e)
             return cands
 
         self.worker = Worker(job)
@@ -331,58 +444,45 @@ class UpdatesTab(QWidget):
         self.candidates = cands
         self.tree.clear()
         if not cands:
-            self.status.setText("✓ You're up to date - Samsung has nothing newer for this phone.")
+            self.status.setText("✅  You're up to date. Samsung has nothing newer for this phone.")
             self._busy(False)
             return
         for c in cands:
             b = c.version.build
-            status = ("Latest · ready" if c.is_latest else "Ready") if c.available else (
+            status = ("🔥 Latest · ready" if c.is_latest else "Ready") if c.available else (
                 "No longer served" if c.available is False else "Not checked")
             it = QTreeWidgetItem([c.version.pda, c.os_label, b.date_label, _gb(c.size_bytes), status])
             if c.note:
                 it.setToolTip(4, c.note)
             if c.available is False:
                 for col in range(5):
-                    it.setForeground(col, Qt.gray)
+                    it.setForeground(col, QColor("#5c5f68"))
             self.tree.addTopLevelItem(it)
         first = next((i for i, c in enumerate(cands) if c.available), None)
         if first is not None:
             self.tree.setCurrentItem(self.tree.topLevelItem(first))
-        self.status.setText(f"{len(cands)} newer build(s) found. Select one and press Download.")
+        self.status.setText(f"{len(cands)} newer build(s). Pick one and press Download.")
         self._busy(False)
 
     def _failed(self, msg):
         self.bar.setRange(0, 100)
         self._busy(False)
-        self.status.setText(f"⚠ {msg}")
+        self.status.setText(f"⚠️  {msg}")
 
     def download(self):
         c = self._selected()
         if c is None:
             return
-        s = self.state
-        out = self.out_dir
-        os.makedirs(out, exist_ok=True)
+        s, out = self.state, self.out_dir
         self._busy(True)
-        self.bar.setRange(0, 100)
+        self.bar.setRange(0, 1000)
+        self.meter.reset()
 
         def job(w: Worker):
             client = fus.FUSClient()
             info = client.binary_inform(c.version, s.model, s.csc, s.device_id)
-            enc = os.path.join(out, info.filename)
-            folder = os.path.join(out, f"{s.model}_{s.csc}_{info.version.split('/')[0]}")
             w.log.emit(f"Downloading {info.filename} from Samsung…")
-            client.download(info, enc, lambda d, t: w.progress.emit(d, t, "Downloading"), w.cancel)
-            zip_path = enc.rsplit(".", 1)[0]
-            w.log.emit("Decrypting…")
-            fus.decrypt_file(enc, zip_path, info.decryption_key,
-                             lambda d, t: w.progress.emit(d, t, "Decrypting"), w.cancel)
-            w.log.emit("Unpacking…")
-            package.extract_firmware_zip(zip_path, folder,
-                                         lambda d, t: w.progress.emit(d, t, "Unpacking"), w.cancel)
-            os.remove(zip_path)
-            os.remove(enc)
-            return folder
+            return fus.fetch_firmware(client, info, out, lambda d, t, l: w.progress.emit(d, t, l), w.cancel)
 
         self.worker = Worker(job)
         self.worker.progress.connect(self._progress)
@@ -391,138 +491,206 @@ class UpdatesTab(QWidget):
         self.worker.failed.connect(self._failed)
         self.worker.start()
 
-    def _progress(self, done, total, label):
-        pct = int(done * 100 / total) if total else 0
-        self.bar.setValue(pct)
-        self.bar.setFormat(f"{label}  {pct}%  ({done / 1e9:.2f} / {total / 1e9:.2f} GB)")
+    def _progress(self, done, total, stage):
+        if stage != getattr(self, "_stage", None):
+            self._stage = stage
+            self.meter.reset()
+        self.bar.setValue(int(done * 1000 / total) if total else 0)
+        extra = self.meter.text(done, total)
+        self.bar.setFormat(f"{stage}  {done * 100 / max(total, 1):.1f}%  ·  "
+                           f"{done / 1e9:.2f} / {total / 1e9:.2f} GB" + (f"  ·  {extra}" if extra else ""))
 
-    def _downloaded(self, folder):
+    def _downloaded(self, zip_path):
         self._busy(False)
-        self.bar.setValue(100)
-        self.bar.setFormat("Done")
-        self.status.setText(f"✓ Firmware saved to {folder}")
-        self.firmware_ready.emit(folder)
+        self.bar.setValue(1000)
+        self.bar.setFormat("Ready to flash")
+        self.status.setText(f"✅  Saved {os.path.basename(zip_path)}")
+        self.firmware_ready.emit(zip_path)
 
 
-class FlashTab(QWidget):
-    def __init__(self, state: PhoneState):
+# --------------------------------------------------------------------------- 3 · flash
+
+class DropZone(QFrame):
+    picked = Signal(str)
+
+    def __init__(self):
         super().__init__()
+        self.setObjectName("drop")
+        self.setAcceptDrops(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMinimumHeight(150)
+        lay = QVBoxLayout(self)
+        lay.setAlignment(Qt.AlignCenter)
+        self.icon = QLabel()
+        self.icon.setPixmap(QPixmap.fromImage(icon.render(56, with_tile=False)))
+        self.icon.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.icon)
+        self.title = label("Drop the firmware .zip here", "h2")
+        self.title.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.title)
+        self.hint = label("or click to choose it · the .zip BitFire downloaded, as-is", "muted")
+        self.hint.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.hint)
+
+    def set_loaded(self, name: str, detail: str):
+        self.title.setText(name)
+        self.hint.setText(detail + "  ·  click to change")
+        self.setProperty("loaded", True)
+        restyle(self)
+
+    def mousePressEvent(self, e):
+        path, _ = QFileDialog.getOpenFileName(self, "Choose firmware", os.path.expanduser("~"),
+                                              "Samsung firmware (*.zip *.tar.md5 *.tar)")
+        if path:
+            self.picked.emit(path)
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+            self.setProperty("hover", True)
+            restyle(self)
+
+    def dragLeaveEvent(self, e):
+        self.setProperty("hover", False)
+        restyle(self)
+
+    def dropEvent(self, e):
+        self.setProperty("hover", False)
+        restyle(self)
+        urls = e.mimeData().urls()
+        if urls:
+            self.picked.emit(urls[0].toLocalFile())
+
+
+class FlashPage(Page):
+    def __init__(self, state: PhoneState):
+        super().__init__("Flash", "Choose the official .zip, pick whether to factory reset, and flash. "
+                                  "Nothing to unzip or decrypt by hand.")
         self.state = state
         self.worker: Worker | None = None
         self.pkg: package.FirmwarePackage | None = None
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        body = QWidget()
-        scroll.setWidget(body)
-        outer.addWidget(scroll)
-        lay = QVBoxLayout(body)
-        lay.setSpacing(12)
+        self.meter = RateMeter()
 
-        title = QLabel("Flash")
-        title.setObjectName("h1")
-        lay.addWidget(title)
+        self.drop = DropZone()
+        self.drop.picked.connect(self.load)
+        self.lay.addWidget(self.drop)
 
-        lay.addWidget(_banner(
-            "<b>⚠ Samsung phones: turn OFF Auto Blocker before flashing.</b><br>"
-            "Settings › Security and privacy › Auto Blocker › Off.<br>"
-            "Auto Blocker protects against \"juice jacking\" by blocking commands and software "
-            "updates over a USB cable - that includes BitFire, even though the firmware is "
-            "official and Samsung-signed. Turn it back on after the update.", "warn"))
+        chips = QHBoxLayout()
+        self.chips: dict[str, QLabel] = {}
+        for comp in ("BL", "AP", "CP", "CSC", "HOME_CSC"):
+            c = label(comp.replace("_", " "), "chip_off")
+            self.chips[comp] = c
+            chips.addWidget(c)
+        chips.addStretch()
+        self.lay.addLayout(chips)
+        self.pkg_note = label("", "muted", wrap=True)
+        self.pkg_note.setTextFormat(Qt.RichText)
+        self.lay.addWidget(self.pkg_note)
+
+        self.lay.addWidget(label("FACTORY RESET?", "section"))
+        choices = QHBoxLayout()
+        self.keep = QPushButton("🛡️   No - keep my data\n\nUpdates Android and One UI, keeps apps,\nphotos and accounts.  Uses HOME_CSC.")
+        self.keep.setObjectName("choice")
+        self.wipe = QPushButton("🧹   Yes - factory reset\n\nErases everything for a completely clean\nphone.  Uses CSC_OXM.")
+        self.wipe.setObjectName("danger_choice")
+        grp = QButtonGroup(self)
+        for b in (self.keep, self.wipe):
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setMinimumHeight(96)
+            grp.addButton(b)
+            choices.addWidget(b)
+        self.keep.setChecked(True)
+        for b in (self.keep, self.wipe):
+            b.toggled.connect(self._update_state)
+        self.lay.addLayout(choices)
+
+        self.lay.addWidget(banner(
+            "<b>⚠️  Turn OFF Auto Blocker on your Samsung phone first.</b><br>"
+            "Settings › Security and privacy › Auto Blocker › Off.  Auto Blocker protects against "
+            "\"juice jacking\" by blocking commands and software updates over a USB cable, and that includes "
+            "official, Samsung-signed firmware sent by BitFire. Turn it back on after the update.", "warn"))
         self.autoblocker = QCheckBox("Auto Blocker is turned OFF on my phone")
         self.autoblocker.toggled.connect(self._update_state)
-        lay.addWidget(self.autoblocker)
+        self.lay.addWidget(self.autoblocker)
 
-        files_box = QGroupBox("Firmware")
-        fl = QVBoxLayout(files_box)
-        frow = QHBoxLayout()
-        self.folder = QLineEdit()
-        self.folder.setReadOnly(True)
-        self.folder.setPlaceholderText("Choose the folder BitFire downloaded (or BL/AP/CP/CSC files)")
-        frow.addWidget(self.folder, 1)
-        b1 = QPushButton("Choose folder…")
-        b1.setObjectName("secondary")
-        b1.clicked.connect(self.pick_folder)
-        frow.addWidget(b1)
-        b2 = QPushButton("Choose files…")
-        b2.setObjectName("secondary")
-        b2.clicked.connect(self.pick_files)
-        frow.addWidget(b2)
-        fl.addLayout(frow)
-        self.files_label = QLabel("")
-        self.files_label.setTextFormat(Qt.RichText)
-        fl.addWidget(self.files_label)
-        lay.addWidget(files_box)
+        self.lay.addWidget(banner(
+            "<b>🛡️  Knox stays 0x0.</b> BitFire flashes only official Samsung-signed firmware from "
+            "MD5-verified packages, and never re-partitions or flashes custom images, so the bootloader "
+            "accepts it as an official update. (No tool can reset a Knox bit that is already 0x1.)", "ok"))
 
-        mode_box = QGroupBox("Your data")
-        ml = QVBoxLayout(mode_box)
-        self.keep = QRadioButton("Keep my apps and data  - flashes HOME_CSC")
-        self.erase = QRadioButton("Erase everything (factory reset)  - flashes CSC")
-        self.keep.setChecked(True)
-        grp = QButtonGroup(self)
-        grp.addButton(self.keep)
-        grp.addButton(self.erase)
-        for r in (self.keep, self.erase):
-            r.toggled.connect(self._update_state)
-            ml.addWidget(r)
-        lay.addWidget(mode_box)
-
-        lay.addWidget(_banner(
-            "<b>Knox stays 0x0.</b> BitFire flashes only official Samsung-signed firmware from "
-            "MD5-verified packages, and never re-partitions or flashes custom images, so the "
-            "bootloader accepts it as an official update and the Knox warranty bit is not tripped. "
-            "(No tool can reset a Knox bit that is already 0x1.)"))
-
-        row = QHBoxLayout()
-        row.addStretch()
-        self.cancel_btn = QPushButton("Cancel")
-        self.cancel_btn.setObjectName("secondary")
-        self.cancel_btn.setEnabled(False)
-        self.cancel_btn.clicked.connect(lambda: self.worker and self.worker.cancel.set())
-        row.addWidget(self.cancel_btn)
-        self.flash_btn = QPushButton("🔥  Flash")
-        self.flash_btn.setObjectName("primary")
-        self.flash_btn.setEnabled(False)
-        self.flash_btn.clicked.connect(self.start_flash)
-        row.addWidget(self.flash_btn)
-        lay.addLayout(row)
-
+        run_card, rl = card()
+        self.steps = label(DOWNLOAD_MODE_STEPS, "muted", wrap=True)
+        self.steps.setTextFormat(Qt.RichText)
+        self.steps.hide()
+        rl.addWidget(self.steps)
         self.bar = QProgressBar()
-        lay.addWidget(self.bar)
+        self.bar.setRange(0, 1000)
+        self.bar.setValue(0)
+        self.bar.setFormat("Ready when you are")
+        rl.addWidget(self.bar)
+        r = QHBoxLayout()
+        self.log_toggle = button("Show details", "link", self._toggle_log)
+        r.addWidget(self.log_toggle)
+        r.addStretch()
+        self.cancel_btn = button("Cancel", "secondary", lambda: self.worker and self.worker.cancel.set())
+        self.cancel_btn.setEnabled(False)
+        r.addWidget(self.cancel_btn)
+        self.flash_btn = button("🔥  Flash", "big", self.start_flash)
+        self.flash_btn.setEnabled(False)
+        r.addWidget(self.flash_btn)
+        rl.addLayout(r)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(5000)
-        self.log.setMinimumHeight(180)
+        self.log.setMinimumHeight(170)
         self.log.setFont(QFont("Menlo" if sys.platform == "darwin" else "Consolas", 10))
-        lay.addWidget(self.log, 1)
+        self.log.hide()
+        rl.addWidget(self.log)
+        self.lay.addWidget(run_card)
+        self.lay.addStretch()
 
-    def set_folder(self, folder: str):
-        self.folder.setText(folder)
-        try:
-            self.pkg = package.FirmwarePackage.from_folder(folder)
-        except OSError as e:
-            self.pkg = None
-            QMessageBox.warning(self, APP_NAME, str(e))
-        self._update_state()
+    def _toggle_log(self):
+        self.log.setVisible(not self.log.isVisible())
+        self.log_toggle.setText("Hide details" if self.log.isVisible() else "Show details")
 
-    def pick_folder(self):
-        d = QFileDialog.getExistingDirectory(self, "Firmware folder", self.folder.text() or os.path.expanduser("~"))
-        if d:
-            self.set_folder(d)
-
-    def pick_files(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Firmware files", self.folder.text() or os.path.expanduser("~"),
-                                                "Samsung firmware (*.tar.md5 *.tar)")
-        if not files:
+    # ---- loading
+    def load(self, path: str, ask: bool = True):
+        if not path:
             return
         try:
-            self.pkg = package.FirmwarePackage.from_files(files)
-            self.folder.setText(os.path.dirname(files[0]))
-        except package.PackageError as e:
+            self.pkg = package.FirmwarePackage.load(path)
+        except (package.PackageError, OSError) as e:
             QMessageBox.warning(self, APP_NAME, str(e))
+            return
+        build = self.pkg.ap_build or "firmware"
+        size = _gb(self.pkg.total_size)
+        self.drop.set_loaded(os.path.basename(path), f"{build}  ·  {size}" if size else build)
+        for comp, chip in self.chips.items():
+            chip.setObjectName("chip_on" if comp in self.pkg.files else "chip_off")
+            chip.setText(("✓ " if comp in self.pkg.files else "") + comp.replace("_", " "))
+            restyle(chip)
         self._update_state()
+        if ask:
+            self.ask_reset()
+
+    def ask_reset(self):
+        if not self.pkg:
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle(APP_NAME)
+        box.setIcon(QMessageBox.Question)
+        box.setText("<b>Do you want a factory reset?</b>")
+        box.setInformativeText("No - keeps your apps and data (flashes HOME_CSC).\n"
+                               "Yes - erases everything for a clean install (flashes CSC_OXM).")
+        keep = box.addButton("No, keep my data", QMessageBox.AcceptRole)
+        wipe = box.addButton("Yes, factory reset", QMessageBox.DestructiveRole)
+        box.setDefaultButton(keep)
+        box.exec()
+        if box.clickedButton() is wipe:
+            self.wipe.setChecked(True)
+        elif box.clickedButton() is keep:
+            self.keep.setChecked(True)
 
     def _downgrade_problem(self) -> str | None:
         if not self.pkg or not self.pkg.ap_build:
@@ -534,63 +702,61 @@ class FlashTab(QWidget):
             new = versions.BuildVersion.parse(self.pkg.ap_build)
         except versions.VersionError:
             return None
-        if new.raw == cur.raw:
-            return None  # same version re-install is allowed
-        if not new.is_newer_than(cur):
-            return (f"{new.raw} is older than the firmware on the phone ({cur.raw}). "
-                    "BitFire does not downgrade.")
+        if new.raw != cur.raw and not new.is_newer_than(cur):
+            return f"{new.raw} is older than the phone's {cur.raw}. BitFire does not downgrade."
         return None
 
     def _update_state(self):
-        lines = []
-        plan_ok = False
+        ok = False
+        note = ""
         if self.pkg:
-            for comp in ("BL", "AP", "CP", "CSC", "HOME_CSC"):
-                p = self.pkg.files.get(comp)
-                mark = "✓" if p else "–"
-                lines.append(f"<b>{comp:9}</b> {mark} {os.path.basename(p) if p else '<i>not found</i>'}")
             try:
                 self.pkg.plan(keep_data=self.keep.isChecked())
-                plan_ok = True
+                ok = True
             except package.PackageError as e:
-                lines.append(f"<span style='color:#ff8a65'>⚠ {e}</span>")
+                note = f"<span style='color:#ff8a65'>⚠️  {e}</span>"
             prob = self._downgrade_problem()
             if prob:
-                plan_ok = False
-                lines.append(f"<span style='color:#ff8a65'>⚠ {prob}</span>")
-        self.files_label.setText("<br>".join(lines))
+                ok = False
+                note = f"<span style='color:#ff8a65'>⚠️  {prob}</span>"
+        self.pkg_note.setText(note)
+        self.pkg_note.setVisible(bool(note))
         busy = bool(self.worker and self.worker.isRunning())
-        self.flash_btn.setEnabled(plan_ok and self.autoblocker.isChecked() and not busy)
+        self.flash_btn.setEnabled(ok and self.autoblocker.isChecked() and not busy)
+        if self.pkg and not self.autoblocker.isChecked() and not busy:
+            self.bar.setFormat("Confirm Auto Blocker is off to continue")
+        elif ok and not busy:
+            self.bar.setFormat("Ready to flash")
 
     def _append(self, line: str):
         self.log.appendPlainText(line)
 
+    # ---- flashing
     def start_flash(self):
         keep = self.keep.isChecked()
         plan = self.pkg.plan(keep_data=keep)
         if keep:
             ok = QMessageBox.question(
-                self, APP_NAME,
-                "Flash this firmware and keep your data (HOME_CSC)?\n\n"
-                "Back up anything important first - any update can go wrong.") == QMessageBox.Yes
+                self, APP_NAME, "Flash this firmware and keep your data?\n\n"
+                                "Back up anything important first - any update can go wrong.") == QMessageBox.Yes
         else:
             text, ok = QInputDialog.getText(
-                self, APP_NAME, "This will ERASE EVERYTHING on the phone (apps, photos, accounts).\n"
+                self, APP_NAME, "Factory reset ERASES EVERYTHING on the phone (apps, photos, accounts).\n\n"
                                 "Type ERASE to continue:")
             ok = ok and text.strip().upper() == "ERASE"
         if not ok:
             return
         self.log.clear()
-        self._append(DOWNLOAD_MODE_HELP.replace("<b>", "").replace("</b>", "").replace("<ol>", "\n")
-                     .replace("<li>", "  • ").replace("</li>", "\n").replace("</ol>", ""))
+        self.meter.reset()
 
         def job(w: Worker):
             odin.verify_packages(plan, w.log.emit, lambda d, t, l: w.progress.emit(d, t, l), w.cancel)
-            w.log.emit("✓ All files are intact official packages.")
+            w.log.emit("✓ All files are intact, official packages.")
             w.log.emit("Waiting for the phone in Download mode…")
-            w.progress.emit(0, 0, "Waiting for Download mode")
+            w.progress.emit(0, 0, "waiting")
             odin.wait_for_download_mode(w.cancel)
             w.log.emit("✓ Phone found in Download mode.")
+            w.progress.emit(0, 0, "found")
             t = odin.UsbTransport()
             try:
                 odin.flash(plan, t, w.log.emit, lambda d, tot, l: w.progress.emit(d, tot, f"Flashing {l}"), w.cancel)
@@ -606,31 +772,42 @@ class FlashTab(QWidget):
         self.flash_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
         self.worker.start()
-        QMessageBox.information(self, APP_NAME, DOWNLOAD_MODE_HELP)
 
-    def _progress(self, done, total, label):
-        if not total:
+    def _progress(self, done, total, stage):
+        if stage == "waiting":
+            self.steps.show()
             self.bar.setRange(0, 0)
-            self.bar.setFormat(label)
             return
+        if stage == "found":
+            self.steps.hide()
+            self.bar.setRange(0, 1000)
+            self.meter.reset()
+            return
+        if stage != getattr(self, "_stage", None) and not stage.startswith("Flashing"):
+            self.meter.reset()
+        self._stage = stage
         self.bar.setRange(0, 1000)
-        self.bar.setValue(int(done * 1000 / total))
-        self.bar.setFormat(f"{label}  {done * 100 / total:.1f}%")
+        self.bar.setValue(int(done * 1000 / total) if total else 0)
+        extra = self.meter.text(done, total) if stage.startswith("Flashing") else ""
+        self.bar.setFormat(f"{stage}  {done * 100 / max(total, 1):.1f}%" + (f"  ·  {extra}" if extra else ""))
 
     def _finished(self, _):
         self.cancel_btn.setEnabled(False)
-        self.bar.setRange(0, 1)
-        self.bar.setValue(1)
-        self.bar.setFormat("Done")
+        self.steps.hide()
+        self.bar.setRange(0, 1000)
+        self.bar.setValue(1000)
+        self.bar.setFormat("Done 🎉  The phone is rebooting")
         self._update_state()
-        QMessageBox.information(self, APP_NAME, "Flash complete. The phone is rebooting.\n\n"
+        QMessageBox.information(self, APP_NAME, "Flash complete - the phone is rebooting.\n\n"
+                                                "The first boot after an update can take several minutes. "
                                                 "You can turn Auto Blocker back on once it has started.")
 
     def _failed(self, msg):
         self.cancel_btn.setEnabled(False)
-        self.bar.setRange(0, 1)
+        self.steps.hide()
+        self.bar.setRange(0, 1000)
         self.bar.setValue(0)
-        self.bar.setFormat("Failed")
+        self.bar.setFormat("Stopped")
         self._append(f"✗ {msg}")
         self._update_state()
         QMessageBox.critical(self, APP_NAME, msg)
@@ -638,59 +815,112 @@ class FlashTab(QWidget):
 
 # --------------------------------------------------------------------------- window
 
+class Logo(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setFixedHeight(56)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        icon.paint_flame(p, QRectF(6, 6, 44, 44))
+        f = QFont(self.font())
+        f.setPointSize(19)
+        f.setBold(True)
+        p.setFont(f)
+        g = QLinearGradient(58, 0, 170, 0)
+        g.setColorAt(0, QColor("#ffb020"))
+        g.setColorAt(0.6, QColor("#ff6a2b"))
+        g.setColorAt(1, QColor("#e8233a"))
+        p.setPen(QPen(QBrush(g), 1))
+        p.drawText(QRectF(58, 0, 200, 56), Qt.AlignVCenter | Qt.AlignLeft, "BitFire")
+        p.end()
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(f"{APP_NAME} {__version__}")
-        self.resize(980, 860)
+        self.setWindowTitle(APP_NAME)
+        self.setWindowIcon(app_icon())
+        self.resize(1080, 820)
+        self.setMinimumSize(900, 640)
         self.settings = QSettings(APP_NAME, APP_NAME)
         self.state = PhoneState()
 
         central = QWidget()
-        outer = QVBoxLayout(central)
-        outer.setContentsMargins(0, 0, 0, 0)
-        header = QFrame()
-        header.setObjectName("header")
-        hl = QHBoxLayout(header)
-        logo = QLabel("🔥 BitFire")
-        logo.setObjectName("logo")
-        hl.addWidget(logo)
-        hl.addStretch()
-        tag = QLabel("Official firmware, straight from the manufacturer")
-        tag.setObjectName("muted")
-        hl.addWidget(tag)
-        outer.addWidget(header)
+        root = QHBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        self.tabs = QTabWidget()
-        self.device_tab = DeviceTab(self.state)
-        self.updates_tab = UpdatesTab(self.state, self.settings)
-        self.flash_tab = FlashTab(self.state)
-        self.tabs.addTab(self.device_tab, "1  Device")
-        self.tabs.addTab(self.updates_tab, "2  Updates")
-        self.tabs.addTab(self.flash_tab, "3  Flash")
-        outer.addWidget(self.tabs, 1)
+        side = QWidget()
+        side.setObjectName("sidebar")
+        side.setFixedWidth(240)
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(16, 20, 16, 18)
+        sl.setSpacing(6)
+        sl.addWidget(Logo())
+        sl.addWidget(label("Official firmware, straight\nfrom the manufacturer", "tiny"))
+        sl.addSpacing(22)
+
+        self.stack = QStackedWidget()
+        self.device_page = DevicePage(self.state, self.settings)
+        self.updates_page = UpdatesPage(self.state, self.settings)
+        self.flash_page = FlashPage(self.state)
+        self.nav: list[QPushButton] = []
+        group = QButtonGroup(self)
+        for i, (text, page) in enumerate([("📱   Device", self.device_page), ("⬇️   Updates", self.updates_page),
+                                          ("🔥   Flash", self.flash_page)]):
+            self.stack.addWidget(page)
+            b = QPushButton(text)
+            b.setObjectName("nav")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, idx=i: self.go(idx))
+            group.addButton(b)
+            sl.addWidget(b)
+            self.nav.append(b)
+        self.nav[0].setChecked(True)
+        sl.addStretch()
+        sl.addWidget(label("Already have the firmware?\nGo straight to Flash.", "tiny"))
+        sl.addSpacing(8)
+        sl.addWidget(label(f"v{__version__}", "tiny"))
+
+        root.addWidget(side)
+        root.addWidget(self.stack, 1)
         self.setCentralWidget(central)
 
-        self.device_tab.ready.connect(self._go_updates)
-        self.updates_tab.firmware_ready.connect(self._go_flash)
+        self.device_page.ready.connect(self._to_updates)
+        self.updates_page.firmware_ready.connect(self._to_flash)
 
-    def _go_updates(self):
-        self.updates_tab.refresh_summary()
-        self.tabs.setCurrentWidget(self.updates_tab)
-        self.updates_tab.check()
+    def go(self, idx: int):
+        self.stack.setCurrentIndex(idx)
+        self.nav[idx].setChecked(True)
 
-    def _go_flash(self, folder):
-        self.flash_tab.set_folder(folder)
-        if QMessageBox.question(self, APP_NAME, "Firmware downloaded. Go to the Flash tab now?") == QMessageBox.Yes:
-            self.tabs.setCurrentWidget(self.flash_tab)
+    def _to_updates(self):
+        self.updates_page.refresh_summary()
+        self.go(1)
+        self.updates_page.check()
+
+    def _to_flash(self, zip_path: str):
+        self.go(2)
+        self.flash_page.load(zip_path, ask=True)
 
 
 def main() -> int:
+    if hasattr(Qt, "HighDpiScaleFactorRoundingPolicy"):
+        QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
-    app.setStyleSheet(STYLE)
+    app.setWindowIcon(app_icon())
+    app.setStyleSheet(STYLE + "QLabel#h2 { font-size: 17px; font-weight: 700; color: #fff; }")
     w = MainWindow()
     w.show()
+    # Opening a .zip with BitFire (double-click / "Open with") goes straight to Flash.
+    for arg in sys.argv[1:]:
+        if os.path.isfile(arg):
+            w.go(2)
+            w.flash_page.load(arg, ask=True)
+            break
     return app.exec()
 
 

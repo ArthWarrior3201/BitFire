@@ -2,10 +2,13 @@ name: build
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   test:
@@ -23,23 +26,58 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-14, name: BitFire-macOS-AppleSilicon }
-          - { os: macos-13, name: BitFire-macOS-Intel }
-          - { os: windows-latest, name: BitFire-Windows }
+          - { os: macos-latest,   asset: BitFire-macOS-AppleSilicon.zip }
+          - { os: macos-15-intel, asset: BitFire-macOS-Intel.zip }
+          - { os: windows-latest, asset: BitFire-Windows.exe }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install ".[dev]"
       - run: pyinstaller --noconfirm --distpath dist --workpath build packaging/bitfire.spec
-      - name: Zip macOS app
+      - name: Sign (ad-hoc) and zip the .app
         if: runner.os == 'macOS'
-        run: ditto -c -k --keepParent dist/BitFire.app ${{ matrix.name }}.zip
-      - name: Zip Windows exe
+        run: |
+          codesign --force --deep --sign - dist/BitFire.app
+          ditto -c -k --sequesterRsrc --keepParent dist/BitFire.app "${{ matrix.asset }}"
+      - name: Name the .exe
         if: runner.os == 'Windows'
-        run: Compress-Archive -Path dist/BitFire.exe -DestinationPath ${{ matrix.name }}.zip
+        run: Copy-Item dist/BitFire.exe "${{ matrix.asset }}"
+      - name: Smoke test (the app starts)
+        if: runner.os == 'macOS'
+        run: |
+          ./dist/BitFire.app/Contents/MacOS/BitFire & PID=$!
+          sleep 15; kill -0 $PID && echo "BitFire is running" && kill $PID
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.name }}
-          path: ${{ matrix.name }}.zip
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v') && !cancelled()
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: assets, merge-multiple: true }
+      - run: ls -la assets
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: assets/*
+          make_latest: true
+          generate_release_notes: true
+          body: |
+            ## Download
+            | Your computer | File |
+            |---|---|
+            | **Windows 10/11** | `BitFire-Windows.exe`, just run it |
+            | **Mac with Apple Silicon (M1–M4)** | `BitFire-macOS-AppleSilicon.zip`, double-click to get **BitFire.app** |
+            | **Intel Mac** | `BitFire-macOS-Intel.zip`, double-click to get **BitFire.app** |
+
+            No Python and no installer needed.
+
+            **First launch on macOS:** BitFire isn't notarized by Apple yet. Open it once, then go to
+            *System Settings › Privacy & Security* and click **Open Anyway**.
+            **Windows SmartScreen:** click *More info › Run anyway*.

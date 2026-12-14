@@ -340,3 +340,67 @@ def test_fus_status_error():
     c = fus.FUSClient(session=Session())
     with pytest.raises(fus.FUSError, match="no longer serves"):
         c.binary_inform("S928BXXU3AXK1", "SM-S928B", "EUX", "356789012345672")
+
+
+# ---------------------------------------------------------------- flash straight from the official .zip
+
+def _firmware_zip(tmp_path, blob, compress=None):
+    import zipfile
+
+    sboot, boot = os.urandom(50_000), os.urandom(2_000_000)
+    d = tmp_path / "parts"
+    d.mkdir()
+    bl = _make_tar_md5(d / "BL_S928BXXU4BYC1_a.tar.md5", {"sboot.bin": sboot})
+    ap = _make_tar_md5(d / "AP_S928BXXU4BYC1_a.tar.md5", {"boot.img.lz4": lz4.frame.compress(boot)})
+    home = _make_tar_md5(d / "HOME_CSC_OXM_S928BOXM4BYC1_a.tar.md5", {"cache.img": b"h" * 777})
+    csc = _make_tar_md5(d / "CSC_OXM_S928BOXM4BYC1_a.tar.md5", {"cache.img": b"w" * 555, "x.pit": blob})
+    zp = tmp_path / "SM-S928B_2_20250301_S928BXXU4BYC1.zip"
+    with zipfile.ZipFile(zp, "w", compress or zipfile.ZIP_STORED) as z:
+        for f in (bl, ap, home, csc):
+            z.write(f, f.name)
+    return str(zp), sboot, boot
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_flash_from_zip(tmp_path, compressed):
+    import zipfile
+
+    entries = [pit.PitEntry(0, 2, 10, 5, 1, 0, 0, 0, 0, "BOOTLOADER", "sboot.bin", ""),
+               pit.PitEntry(0, 2, 20, 5, 1, 0, 0, 0, 0, "BOOT", "boot.img", ""),
+               pit.PitEntry(0, 2, 40, 5, 1, 0, 0, 0, 0, "CACHE", "cache.img", "")]
+    blob = pit.build_pit(entries)
+    zp, sboot, boot = _firmware_zip(tmp_path, blob, zipfile.ZIP_DEFLATED if compressed else None)
+    pkg = package.FirmwarePackage.load(zp)
+    assert set(pkg.files) == {"BL", "AP", "HOME_CSC", "CSC"}
+    assert pkg.ap_build == "S928BXXU4BYC1"
+    for keep, expect in ((True, b"h" * 777), (False, b"w" * 555)):
+        plan = pkg.plan(keep_data=keep)
+        odin.verify_packages(plan, lambda s: None)
+        fake = FakeBootloader(blob)
+        odin.flash(plan, fake, lambda s: None)
+        assert fake.partitions[10] == sboot and fake.partitions[20] == boot
+        assert fake.partitions[40] == expect
+
+
+def test_encrypted_file_is_refused(tmp_path):
+    p = tmp_path / "x.zip.enc4"
+    p.write_bytes(b"\0" * 32)
+    with pytest.raises(package.PackageError, match="still encrypted"):
+        package.FirmwarePackage.load(str(p))
+
+
+def test_fetch_firmware_leaves_only_zip(tmp_path, monkeypatch):
+    from Cryptodome.Cipher import AES
+
+    plain = os.urandom(70_000)
+    info = fus.BinaryInfo("SM-S928B", "EUX", "S928BXXU4BYC1/S928BOXM4BYC1/S928BXXU4BYC1/S928BXXU4BYC1",
+                          "SM-S928B_EUX.zip.enc4", "/p/", 0, "abcdefghijklmnop")
+    enc = AES.new(info.decryption_key, AES.MODE_ECB).encrypt(fus._pad(plain))
+
+    class C:
+        def download(self, inf, dest, progress=None, cancel=None):
+            open(dest, "wb").write(enc)
+
+    out = fus.fetch_firmware(C(), info, str(tmp_path))
+    assert sorted(os.listdir(tmp_path)) == ["SM-S928B_EUX.zip"]
+    assert open(out, "rb").read() == plain

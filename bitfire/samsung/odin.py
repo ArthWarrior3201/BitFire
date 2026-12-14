@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from typing import Callable, Protocol
 
 from .device import DOWNLOAD_MODE_PIDS, SAMSUNG_VID
-from .package import PackageError, verify_md5
+from .package import PackageError, Source, _as_source, verify_md5
 from .pit import PitEntry, find_entry, parse_pit
 
 LogFn = Callable[[str], None]
@@ -262,7 +262,7 @@ def _read_exact(stream, n: int) -> bytes:
 @dataclass
 class FlashItem:
     component: str
-    tar_path: str
+    source: Source
     member: str
     entry: PitEntry
     size: int            # bytes that will be sent (decompressed for .lz4)
@@ -299,10 +299,11 @@ def _lz4_size(tar: tarfile.TarFile, member: tarfile.TarInfo) -> int:
     return total
 
 
-def plan_flash(plan: list[tuple[str, str]], pit: list[PitEntry], log: LogFn) -> list[FlashItem]:
+def plan_flash(plan: list[tuple[str, Source | str]], pit: list[PitEntry], log: LogFn) -> list[FlashItem]:
     items: list[FlashItem] = []
-    for comp, path in plan:
-        with tarfile.open(path, "r:") as tar:
+    for comp, src in plan:
+        src = _as_source(src)
+        with src.open() as fobj, tarfile.open(fileobj=fobj, mode="r:") as tar:
             for m in tar.getmembers():
                 if not m.isfile() or "/" in m.name:
                     continue
@@ -315,17 +316,17 @@ def plan_flash(plan: list[tuple[str, str]], pit: list[PitEntry], log: LogFn) -> 
                     continue
                 lz4 = m.name.endswith(".lz4")
                 size = _lz4_size(tar, m) if lz4 else m.size
-                items.append(FlashItem(comp, path, m.name, entry, size, lz4))
+                items.append(FlashItem(comp, src, m.name, entry, size, lz4))
     if not items:
         raise OdinError("Nothing in these files matches this phone's partitions - wrong firmware for this model?")
     return items
 
 
-def verify_packages(plan: list[tuple[str, str]], log: LogFn, progress: ProgressFn | None = None,
+def verify_packages(plan: list[tuple[str, Source | str]], log: LogFn, progress: ProgressFn | None = None,
                     cancel: threading.Event | None = None) -> None:
-    for comp, path in plan:
+    for comp, src in plan:
         log(f"Verifying {comp} checksum…")
-        ok = verify_md5(path, (lambda d, t, c=comp: progress(d, t, f"Verifying {c}")) if progress else None, cancel)
+        ok = verify_md5(src, (lambda d, t, c=comp: progress(d, t, f"Verifying {c}")) if progress else None, cancel)
         if not ok:
             raise PackageError(f"{comp} file failed its MD5 check - it is corrupt or modified. "
                                "BitFire will only flash intact official firmware.")
@@ -344,7 +345,7 @@ def wait_for_download_mode(cancel: threading.Event, timeout_s: float = 600) -> N
     raise OdinError("Timed out waiting for the phone in Download mode")
 
 
-def flash(plan: list[tuple[str, str]], transport: Transport, log: LogFn,
+def flash(plan: list[tuple[str, Source | str]], transport: Transport, log: LogFn,
           progress: ProgressFn | None = None, cancel: threading.Event | None = None,
           reboot: bool = True) -> None:
     """Flash an ordered BL/AP/CP/CSC plan to a phone already in Download mode."""
@@ -363,7 +364,7 @@ def flash(plan: list[tuple[str, str]], transport: Transport, log: LogFn,
     done_before = 0
     for item in items:
         log(f"Flashing {item.member} → {item.entry.partition}")
-        with tarfile.open(item.tar_path, "r:") as tar:
+        with item.source.open() as fobj, tarfile.open(fileobj=fobj, mode="r:") as tar:
             member = tar.getmember(item.member)
             stream = _open_member(tar, member, item.lz4)
             try:

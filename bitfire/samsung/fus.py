@@ -317,3 +317,22 @@ def decrypt_file(src: str, dst: str, key: bytes, progress: ProgressFn | None = N
             if progress:
                 progress(done, total)
     return dst
+
+
+def fetch_firmware(client: FUSClient, info: BinaryInfo, out_dir: str,
+                   progress: Callable[[int, int, str], None] | None = None,
+                   cancel: threading.Event | None = None) -> str:
+    """Download the official .enc4 from Samsung, decrypt it into a ready-to-flash .zip,
+    then delete the .enc4. Returns the .zip path. Re-running resumes a partial download."""
+    os.makedirs(out_dir, exist_ok=True)
+    enc = os.path.join(out_dir, info.filename)
+    zip_path = enc.rsplit(".", 1)[0] if enc.endswith((".enc4", ".enc2")) else enc + ".zip"
+    if os.path.exists(zip_path) and not os.path.exists(enc):
+        return zip_path  # already done earlier
+    client.download(info, enc, (lambda d, t: progress(d, t, "Downloading")) if progress else None, cancel)
+    tmp = zip_path + ".part"
+    decrypt_file(enc, tmp, info.decryption_key,
+                 (lambda d, t: progress(d, t, "Decrypting")) if progress else None, cancel)
+    os.replace(tmp, zip_path)
+    os.remove(enc)
+    return zip_path
