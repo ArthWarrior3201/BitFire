@@ -26,15 +26,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest,   asset: BitFire-macOS-AppleSilicon.zip }
-          - { os: macos-15-intel, asset: BitFire-macOS-Intel.zip }
-          - { os: windows-latest, asset: BitFire-Windows.exe }
+          - { os: macos-latest,   arch: arm64, asset: BitFire-macOS-AppleSilicon.zip }
+          # Intel build: x64 Python under Rosetta on an Apple Silicon runner (Intel runners are scarce)
+          - { os: macos-latest,   arch: x64,   asset: BitFire-macOS-Intel.zip }
+          - { os: windows-latest, arch: x64,   asset: BitFire-Windows.exe }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: { python-version: "3.12" }
+        with: { python-version: "3.12", architecture: "${{ matrix.arch }}" }
+      - run: python -c "import platform; print('Building for', platform.machine())"
       - run: pip install ".[dev]"
       - run: pyinstaller --noconfirm --distpath dist --workpath build packaging/bitfire.spec
       - name: Sign (ad-hoc) and zip the .app
@@ -48,8 +50,9 @@ jobs:
       - name: Smoke test (the app starts)
         if: runner.os == 'macOS'
         run: |
+          file dist/BitFire.app/Contents/MacOS/BitFire
           ./dist/BitFire.app/Contents/MacOS/BitFire & PID=$!
-          sleep 15; kill -0 $PID && echo "BitFire is running" && kill $PID
+          sleep 20; kill -0 $PID && echo "BitFire is running" && kill $PID
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
