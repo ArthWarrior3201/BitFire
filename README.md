@@ -119,8 +119,8 @@ pyinstaller packaging/bitfire.spec   # build BitFire.app / BitFire.exe into dist
 ```
 
 ### Releases and website
-Pushing a tag like `v1.0.1` makes GitHub Actions build the Windows `.exe` and both macOS apps, and publish them as a
-GitHub Release. The website in `docs/` (GitHub Pages: *Settings › Pages › Deploy from a branch › `main` / `/docs`*)
+Pushing to `main` makes GitHub Actions build the Windows `.exe` and both macOS apps, and publish them as a
+GitHub Release named after `__version__` in `bitfire/__init__.py` (bump it for a new release). The website in `docs/` (GitHub Pages: *Settings › Pages › Deploy from a branch › `main` / `/docs`*)
 always links to the latest release.
 
 ### Command line
