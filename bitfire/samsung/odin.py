@@ -1,6 +1,12 @@
-"""Odin (Samsung Download mode) USB protocol and the firmware flasher.
+"""BitFire's flashing engine: Samsung's Odin protocol, spoken directly over USB.
 
-Packet layout and sequence follow the publicly documented protocol (Heimdall / Thor):
+This is not Heimdall. It is a modern Odin-protocol engine for current bootloaders:
+
+* protocol v2+ bootloaders get 1 MiB packets in 30 MiB sequences, like Odin 3.14+
+* ``.lz4`` images (``super.img.lz4``, ``boot.img.lz4``...) are decompressed on the fly while
+  streaming, so the multi-gigabyte ``super.img`` is written in sequences without temp files
+* sparse images (``super.img``) are sent as-is; the bootloader unpacks them
+* every file's MD5 is verified before the first byte is sent
 
   ODIN -> LOKE handshake
   0x64 session  (0 begin, 1 reset flash count, 2 total bytes, 5 file-part size)
@@ -8,10 +14,10 @@ Packet layout and sequence follow the publicly documented protocol (Heimdall / T
   0x66 file     (0 request flash, 2 begin sequence, 3 end sequence)
   0x67 end      (0 end session, 1 reboot)
 
-Knox: BitFire only sends official Samsung images taken from MD5-verified ``.tar.md5``
-packages. It never re-partitions, never flashes a PIT and never flashes anything unsigned,
-so the bootloader's own signature check passes and the Knox warranty bit is not touched.
-(A bit that is already 0x1 can never be reset by any tool.)
+Knox: BitFire only sends official Samsung images from MD5-verified ``.tar.md5`` packages. It
+never re-partitions, never flashes a PIT and never flashes anything unsigned, so the bootloader's
+own signature check passes and the Knox warranty bit is not touched. (A bit that is already 0x1
+can never be reset by any tool.)
 """
 
 from __future__ import annotations

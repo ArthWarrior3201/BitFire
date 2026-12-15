@@ -197,8 +197,31 @@ class FirmwarePackage:
     def total_size(self) -> int:
         return sum(s.size for s in self.files.values())
 
+    def model_problem(self, model: str | None) -> str | None:
+        """Safety check: every file must be built for the same phone (and for ``model``, if known)."""
+        code = None
+        if model:
+            m = model.strip().upper()
+            code = m[3:] if m.startswith("SM-") else m
+        builds = {c: build_in_filename(s.name) for c, s in self.files.items()}
+        builds = {c: b for c, b in builds.items() if b}
+        ap = builds.get("AP")
+        if code and ap and not ap.startswith(code):
+            return (f"This firmware is for a different phone ({ap}), not your {model}. "
+                    "Flashing it could brick the phone, so BitFire refuses.")
+        ref = code or (ap[:5] if ap else None)
+        if ref:
+            for c, b in builds.items():
+                if not b.startswith(ref):
+                    return f"The {c} file ({b}) is not from the same firmware as the AP file. Use one official package."
+        return None
+
     def plan(self, keep_data: bool) -> list[tuple[str, Source]]:
-        """Ordered (component, source) list to flash. HOME_CSC keeps data, CSC factory-resets."""
+        """Ordered (component, source) list to flash, picked automatically from the package:
+
+        BL + AP + CP + HOME_CSC  when keeping data   (never the normal CSC)
+        BL + AP + CP + CSC       for a factory reset (never HOME_CSC)
+        """
         if "AP" not in self.files:
             raise PackageError("An AP file is required.")
         csc_key = "HOME_CSC" if keep_data else "CSC"

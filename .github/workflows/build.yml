@@ -1,14 +1,14 @@
 name: build
 
+# Builds BitFire for Windows and macOS on every push to main.
+# Download the finished builds from the run's "Artifacts" section and attach them to a
+# GitHub Release; the website picks up whatever is in the latest release.
+
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
   workflow_dispatch:
-
-permissions:
-  contents: write
 
 jobs:
   test:
@@ -22,44 +22,38 @@ jobs:
 
   package:
     needs: test
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, arch: x64,   asset: BitFire-Windows.exe }
+          - { os: macos-latest,   arch: arm64, asset: BitFire-macOS-AppleSilicon.zip }
+          # Intel Mac build: x64 Python under Rosetta on an Apple Silicon runner
+          - { os: macos-latest,   arch: x64,   asset: BitFire-macOS-Intel.zip }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: { python-version: "3.12" }
+        with: { python-version: "3.12", architecture: "${{ matrix.arch }}" }
       - run: pip install ".[dev]"
       - run: pyinstaller --noconfirm --distpath dist --workpath build packaging/bitfire.spec
-      - run: Copy-Item dist/BitFire.exe BitFire-Windows.exe
+      - name: Name the .exe
+        if: runner.os == 'Windows'
+        run: Copy-Item dist/BitFire.exe "${{ matrix.asset }}"
+      - name: Sign (ad-hoc) and zip the .app
+        if: runner.os == 'macOS'
+        run: |
+          file dist/BitFire.app/Contents/MacOS/BitFire
+          codesign --force --deep --sign - dist/BitFire.app
+          ditto -c -k --sequesterRsrc --keepParent dist/BitFire.app "${{ matrix.asset }}"
+      - name: Smoke test (the app starts)
+        if: runner.os == 'macOS'
+        run: |
+          ./dist/BitFire.app/Contents/MacOS/BitFire & PID=$!
+          sleep 20; kill -0 $PID && echo "BitFire is running" && kill $PID
       - uses: actions/upload-artifact@v4
         with:
-          name: BitFire-Windows.exe
-          path: BitFire-Windows.exe
-
-  # Every push to main publishes (or refreshes) the release named after bitfire/__init__.py's
-  # __version__, e.g. v1.0.0. Bump the version to make a new release.
-  release:
-    if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && !cancelled()
-    needs: package
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - id: ver
-        run: echo "tag=v$(python3 -c 'import bitfire; print(bitfire.__version__)')" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v4
-        with: { path: assets, merge-multiple: true }
-      - run: ls -la assets
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.ver.outputs.tag }}
-          name: BitFire ${{ steps.ver.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          files: assets/*
-          fail_on_unmatched_files: false
-          make_latest: true
-          generate_release_notes: true
-          body: |
-            ## Download
-            **`BitFire-Windows.exe`** for Windows 10/11. Just run it: no installer, no Python.
-
-            If SmartScreen appears, click *More info › Run anyway*.
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+          compression-level: 0

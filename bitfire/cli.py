@@ -54,6 +54,10 @@ def cmd_download(a) -> int:
 
 def cmd_flash(a) -> int:
     pkg = package.FirmwarePackage.load(a.firmware)
+    prob = pkg.model_problem(None)
+    if prob:
+        print(f"Refusing: {prob}")
+        return 2
     plan = pkg.plan(keep_data=not a.erase)
     print("REMINDER: Samsung Auto Blocker must be OFF (Settings > Security and privacy > Auto Blocker).")
     if a.erase and input("Erase ALL data on the phone? Type ERASE: ").strip() != "ERASE":

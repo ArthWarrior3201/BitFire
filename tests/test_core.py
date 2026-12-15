@@ -404,3 +404,29 @@ def test_fetch_firmware_leaves_only_zip(tmp_path, monkeypatch):
     out = fus.fetch_firmware(C(), info, str(tmp_path))
     assert sorted(os.listdir(tmp_path)) == ["SM-S928B_EUX.zip"]
     assert open(out, "rb").read() == plain
+
+
+def test_wrong_model_and_mixed_packages_are_refused(tmp_path):
+    for n in ("BL_S928BXXU4BYC1_a.tar.md5", "AP_S928BXXU4BYC1_a.tar.md5", "CP_S928BXXU4BYC1_a.tar.md5",
+              "CSC_OXM_S928BOXM4BYC1_a.tar.md5", "HOME_CSC_OXM_S928BOXM4BYC1_a.tar.md5"):
+        (tmp_path / n).write_bytes(b"")
+    pkg = package.FirmwarePackage.from_folder(str(tmp_path))
+    assert pkg.model_problem("SM-S928B") is None
+    assert pkg.model_problem(None) is None
+    assert "different phone" in pkg.model_problem("SM-S921B")
+    (tmp_path / "CP_S928BXXU4BYC1_a.tar.md5").unlink()
+    (tmp_path / "CP_S921BXXU4BYC1_a.tar.md5").write_bytes(b"")
+    mixed = package.FirmwarePackage.from_folder(str(tmp_path))
+    assert "not from the same firmware" in mixed.model_problem(None)
+
+
+def test_plan_never_mixes_csc_files(tmp_path):
+    for n in ("BL_S928BXXU4BYC1_a.tar.md5", "AP_S928BXXU4BYC1_a.tar.md5",
+              "CSC_OXM_S928BOXM4BYC1_a.tar.md5", "HOME_CSC_OXM_S928BOXM4BYC1_a.tar.md5",
+              "USERDATA_S928BXXU4BYC1_a.tar.md5"):
+        (tmp_path / n).write_bytes(b"")
+    pkg = package.FirmwarePackage.from_folder(str(tmp_path))
+    keep = dict(pkg.plan(keep_data=True))
+    wipe = dict(pkg.plan(keep_data=False))
+    assert set(keep) == {"BL", "AP", "HOME_CSC"} and keep["HOME_CSC"].name.startswith("HOME_CSC_")
+    assert set(wipe) == {"BL", "AP", "CSC"} and wipe["CSC"].name.startswith("CSC_")

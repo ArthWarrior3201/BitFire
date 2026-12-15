@@ -9,8 +9,7 @@ import time
 import traceback
 
 from PySide6.QtCore import QRectF, QSettings, Qt, QThread, Signal
-from PySide6.QtGui import (QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPen, QPixmap, QStandardItem,
-                           QStandardItemModel)
+from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QCompleter, QFileDialog, QFrame, QGridLayout,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox,
@@ -23,16 +22,6 @@ from ..samsung import csc as csc_codes
 from ..samsung import device, fus, odin, package, versions
 from . import icon
 from .style import STYLE
-
-MANUFACTURERS = [
-    ("Samsung", None),
-    ("Google Pixel", "Coming later: Pixel factory images need an unlocked bootloader to flash."),
-    ("Motorola", "Not available: Motorola has no public firmware server."),
-    ("OnePlus / OPPO / realme", "Not available: no public, per-device firmware server."),
-    ("Xiaomi / Redmi / POCO", "Not available: Xiaomi's flash tools need Mi-account authorisation."),
-    ("Huawei / Honor", "Not available: firmware needs a carrier-signed authorisation."),
-    ("Sony / Nokia / LG / others", "Not available: no public firmware server."),
-]
 
 DOWNLOAD_MODE_STEPS = (
     "<b>Put the phone in Download mode</b><br>"
@@ -187,7 +176,7 @@ class DevicePage(Page):
     ready = Signal()
 
     def __init__(self, state: PhoneState, settings: QSettings):
-        super().__init__("Your phone", "Pick the manufacturer and model. Connect the phone and BitFire "
+        super().__init__("Your phone", "Enter your Samsung model number. Connect the phone and BitFire "
                                        "reads everything else for you.")
         self.state, self.settings = state, settings
         self.worker: Worker | None = None
@@ -212,15 +201,10 @@ class DevicePage(Page):
         grid.setHorizontalSpacing(16)
         grid.setVerticalSpacing(6)
 
-        self.maker = QComboBox()
-        model = QStandardItemModel()
-        for name, reason in MANUFACTURERS:
-            it = QStandardItem(name if reason is None else f"{name}  ·  unavailable")
-            it.setEnabled(reason is None)
-            if reason:
-                it.setToolTip(reason)
-            model.appendRow(it)
-        self.maker.setModel(model)
+        self.maker = QLabel("Samsung Galaxy")
+        self.maker.setObjectName("chip_on")
+        self.maker.setFixedWidth(150)
+        self.maker.setAlignment(Qt.AlignCenter)
 
         self.model = QLineEdit(settings.value("model", ""))
         self.model.setPlaceholderText("e.g. SM-S928B")
@@ -715,7 +699,7 @@ class FlashPage(Page):
                 ok = True
             except package.PackageError as e:
                 note = f"<span style='color:#ff8a65'>⚠️  {e}</span>"
-            prob = self._downgrade_problem()
+            prob = self.pkg.model_problem(self.state.model or None) or self._downgrade_problem()
             if prob:
                 ok = False
                 note = f"<span style='color:#ff8a65'>⚠️  {prob}</span>"
