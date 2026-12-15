@@ -37,8 +37,10 @@ class VersionError(ValueError):
 
 
 def normalize_model(model: str) -> str:
-    """``sm s928b`` / ``s928b`` / ``SM_S928B`` -> ``SM-S928B``."""
-    m = re.sub(r"[\s_]+", "-", model.strip().upper())
+    """``sm s928b`` / ``s928b`` / ``SM_S928B`` / ``SM-S928B/DS`` -> ``SM-S928B``."""
+    # About phone shows e.g. "SM-S928B/DS" (dual SIM): Samsung's servers only know "SM-S928B".
+    m = model.strip().upper().split("/")[0].split("(")[0].strip()
+    m = re.sub(r"[\s_]+", "-", m)
     m = re.sub(r"-+", "-", m)
     if not m:
         raise VersionError("Enter a model number, e.g. SM-S928B")

@@ -20,6 +20,17 @@ jobs:
       - run: pip install ".[dev]"
       - run: pytest -q
 
+  # Checks Samsung's servers still answer as expected (results appear as notes on the run page).
+  server-check:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install requests pycryptodomex
+      - run: python tools/check_servers.py
+
   package:
     needs: test
     strategy:
