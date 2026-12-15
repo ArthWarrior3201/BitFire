@@ -88,11 +88,10 @@ usually keeps only the newest build downloadable, so older builds show as *No lo
 
 ## Making a release
 
-1. Push to `main`. GitHub Actions runs the tests and builds `BitFire-Windows.exe`, `BitFire-macOS-AppleSilicon.zip`
-   and `BitFire-macOS-Intel.zip`.
-2. Open the finished run under **Actions**, then download the three files from its **Artifacts** section. GitHub wraps
-   each one in a zip, so unzip it once.
-3. Create a GitHub Release (e.g. `v1.0`) and attach the three files.
+Change `__version__` in `bitfire/__init__.py` (e.g. to `1.2`) and push to `main`. GitHub Actions runs the tests,
+builds `BitFire-Windows.exe`, `BitFire-macOS-AppleSilicon.zip` and `BitFire-macOS-Intel.zip`, and publishes them as
+release `v1.2`. A version that already has a release is left alone, so you can still make releases by hand: download
+the builds from the run's **Artifacts** section and attach them yourself.
 
 The website (`index.html` in the repository root, served by GitHub Pages) reads the latest release from GitHub. It shows
 the version, offers the right download for each visitor's computer, and lists every older version. Files are recognised
@@ -161,8 +160,8 @@ Add `--erase` to `flash` for a factory reset, which uses CSC instead of HOME_CSC
 
 ## Status and testing
 
-* 24 automated tests cover version filtering, Samsung server crypto, IMEI validation, MD5 checks, HOME_CSC/CSC
-  selection, wrong-model protection, and **complete flash sessions against a simulated Samsung bootloader**. Those
+* 27 automated tests cover version filtering, Samsung server crypto, IMEI validation, MD5 checks, HOME_CSC/CSC
+  selection, wrong-model protection, plain-English error messages, and **complete flash sessions against a simulated Samsung bootloader**. Those
   include flashing straight from a `.zip`, `.lz4` images spanning several sequences, and PIT skipping.
 * So far it has **not** been tested on a real phone or against Samsung's live servers. Back up before the first real flash.
 

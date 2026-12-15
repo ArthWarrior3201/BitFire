@@ -58,7 +58,7 @@ def _pad(d: bytes) -> bytes:
 
 def _unpad(d: bytes) -> bytes:
     if not d or d[-1] < 1 or d[-1] > 16:
-        raise FUSError("Bad padding while decrypting")
+        raise FUSError("The downloaded firmware didn't decrypt correctly - it may be incomplete. Delete it and download again.")
     return d[: -d[-1]]
 
 
@@ -84,7 +84,7 @@ def auth_signature(nonce: str) -> str:
 
 def logic_check(inp: str, nonce: str) -> str:
     if len(inp) < 16:
-        raise FUSError("logic_check() input too short")
+        raise FUSError("That firmware version looks incomplete. Press Check again to refresh the list.")
     return "".join(inp[ord(c) & 0xF] for c in nonce)
 
 
@@ -173,11 +173,11 @@ class BinaryInfo:
     def decryption_key(self) -> bytes:
         if self.filename.endswith(".enc4"):
             if not self.logic_value:
-                raise FUSError("Server did not send a decryption value")
+                raise FUSError("Samsung didn't send the key needed to unlock this firmware. Press Download again.")
             return enc4_key(self.version, self.logic_value)
         if self.filename.endswith(".enc2"):
             return enc2_key(self.version, self.model, self.csc)
-        raise FUSError(f"Unknown firmware encryption for {self.filename}")
+        raise FUSError("Samsung sent this firmware in a format BitFire doesn't recognise. Please report it on GitHub.")
 
 
 def _find(root: ET.Element, path: str) -> str | None:
@@ -221,7 +221,7 @@ class FUSClient:
         size = _find(root, "./FUSBody/Put/BINARY_BYTE_SIZE/Data")
         path = _find(root, "./FUSBody/Put/MODEL_PATH/Data")
         if not filename or not size or path is None:
-            raise FUSError("Samsung's server returned an incomplete answer")
+            raise FUSError("Samsung's server sent an incomplete answer. Please try again in a moment.")
         return BinaryInfo(
             model=model, csc=csc,
             version=_find(root, "./FUSBody/Results/LATEST_FW_VERSION/Data") or fw,
@@ -236,7 +236,7 @@ class FUSClient:
             return f"Samsung no longer serves {fw.split('/')[0]} for this model/region (only the newest build is kept)."
         if status in ("400", "401"):
             return "Samsung rejected the request. Check the model, CSC region and IMEI belong to the same phone."
-        return f"Samsung's server answered with status {status}"
+        return "Samsung's server couldn't provide this firmware right now. Please try again in a few minutes."
 
     def download(self, info: BinaryInfo, dest: str, progress: ProgressFn | None = None,
                  cancel: threading.Event | None = None) -> str:
@@ -250,13 +250,30 @@ class FUSClient:
             if progress:
                 progress(start, info.size)
             return dest
-        authv = (f'FUS nonce="{self.enc_nonce}", signature="{self.auth}", nc="", type="", '
-                 f'realm="", newauth="1"')
-        headers = {"Authorization": authv, "User-Agent": USER_AGENT, "X-FUS-Protocol-Ver": "2.0"}
-        if start:
-            headers["Range"] = f"bytes={start}-"
-        r = self.http.get(CLOUD_URL, params={"file": info.model_path + info.filename},
-                          headers=headers, stream=True, timeout=self.timeout)
+        # The file path must be sent exactly as Samsung gave it: "?file=/neofus/9/NAME.zip.enc4".
+        # URL-encoding the slashes (%2F) makes the download server answer 404.
+        url = f"{CLOUD_URL}?file={info.model_path}{info.filename}"
+        r = None
+        for attempt in range(2):
+            authv = (f'FUS nonce="{self.enc_nonce}", signature="{self.auth}", nc="", type="", '
+                     f'realm="", newauth="1"')
+            headers = {"Authorization": authv, "User-Agent": USER_AGENT, "X-FUS-Protocol-Ver": "2.0"}
+            if start:
+                headers["Range"] = f"bytes={start}-"
+            r = self.http.get(url, headers=headers, stream=True, timeout=self.timeout)
+            if r.status_code not in (401, 403, 404) or attempt:
+                break
+            # Session expired between steps: sign in again and retry once.
+            r.close()
+            self._request("NF_DownloadGenerateNonce.do")
+            self._request("NF_DownloadBinaryInitForMass.do", build_binary_init(info.filename, self.nonce))
+        if r.status_code == 416:
+            start = 0  # partial file no longer valid on the server; start over
+            r = self.http.get(url, headers={k: v for k, v in headers.items() if k != "Range"},
+                              stream=True, timeout=self.timeout)
+        if r.status_code in (401, 403, 404):
+            raise FUSError("Samsung's download server didn't hand out this file. Samsung may have just replaced "
+                           "this build with a newer one - press Check again, then Download.")
         r.raise_for_status()
         if start and r.status_code != 206:
             start = 0  # server ignored the range: start over
@@ -272,7 +289,7 @@ class FUSClient:
                     if progress:
                         progress(done, info.size)
         if done != info.size:
-            raise FUSError(f"Download incomplete ({done} of {info.size} bytes). Press Download to resume.")
+            raise FUSError("The download was interrupted. Press Download again to continue where it stopped.")
         if expected_md5:
             want = base64.b64decode(expected_md5).hex()
             if file_md5(dest) != want:
@@ -298,7 +315,7 @@ def decrypt_file(src: str, dst: str, key: bytes, progress: ProgressFn | None = N
                  cancel: threading.Event | None = None) -> str:
     total = os.path.getsize(src)
     if total % 16:
-        raise FUSError("Encrypted file has an invalid size - it is probably incomplete")
+        raise FUSError("The download is incomplete. Press Download again to finish it.")
     cipher = AES.new(key, AES.MODE_ECB)
     done = 0
     chunk_size = 4 << 20

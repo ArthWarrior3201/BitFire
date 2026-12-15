@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import threading
 
@@ -92,8 +93,16 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     try:
         return {"detect": cmd_detect, "check": cmd_check, "download": cmd_download, "flash": cmd_flash}[a.cmd](a)
-    except (device.DeviceError, fus.FUSError, versions.VersionError, package.PackageError, odin.OdinError) as e:
-        print(f"Error: {e}", file=sys.stderr)
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr)
+        return 130
+    except Exception as e:  # noqa: BLE001 - shown in plain English
+        from .errors import explain
+
+        message, details = explain(e)
+        print(f"Error: {message}", file=sys.stderr)
+        if os.environ.get("BITFIRE_DEBUG"):
+            print(details, file=sys.stderr)
         return 1
 
 

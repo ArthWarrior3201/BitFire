@@ -68,7 +68,7 @@ class BuildVersion:
         raw = text.strip().upper()
         m = _BUILD_RE.match(raw)
         if not m:
-            raise VersionError(f"'{text}' does not look like a Samsung build number (e.g. S928BXXU3AXK1)")
+            raise VersionError(f"'{text}' doesn't look like a Samsung build number. Find it under Settings › About phone › Software information › Build number (e.g. S928BXXU3AXK1), or click Detect phone.")
         bl, major, year, month, build = m.groups()
         return cls(
             raw=raw,
@@ -113,7 +113,7 @@ class FirmwareVersion:
             parts.append("")
         pda = parts[0]
         if not pda:
-            raise VersionError("Missing PDA/AP build number")
+            raise VersionError("Enter the installed firmware build number, or click Detect phone.")
         modem = parts[2] or pda
         bl = parts[3] or pda
         return cls(pda=pda, csc=parts[1], modem=modem, bootloader=bl)
@@ -167,8 +167,8 @@ def fetch_version_xml(model: str, csc: str, timeout: float = 15) -> str:
     url = VERSION_XML_URL.format(csc=csc.upper(), model=normalize_model(model))
     r = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=timeout)
     if r.status_code in (403, 404):
-        raise VersionError(f"Samsung has no firmware listing for {normalize_model(model)} / {csc.upper()}. "
-                           "Check the model number and CSC region.")
+        raise VersionError(f"Samsung has no firmware for {normalize_model(model)} in region {csc.upper()}. Check the model "
+                           "number and CSC region (click Detect phone to fill them in automatically).")
     r.raise_for_status()
     return r.text
 

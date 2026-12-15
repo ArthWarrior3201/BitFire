@@ -316,8 +316,9 @@ def test_fus_client_inform_download_decrypt(tmp_path):
                   <LOGIC_VALUE_FACTORY><Data>{logic_value}</Data></LOGIC_VALUE_FACTORY></Put></FUSBody></FUSMsg>""")
             return _Resp("", {"NONCE": enc_nonce})
 
-        def get(self, url, params, headers, stream, timeout):
-            assert params["file"] == "/neofus/9/SM-S928B_EUX_S928BXXU4BYC1.zip.enc4"
+        def get(self, url, headers, stream, timeout):
+            # slashes must NOT be URL-encoded, or Samsung answers 404
+            assert url.endswith("?file=/neofus/9/SM-S928B_EUX_S928BXXU4BYC1.zip.enc4")
             return _Resp(body=encrypted, headers={"Content-MD5": base64.b64encode(hashlib.md5(encrypted).digest()).decode()})
 
     c = fus.FUSClient(session=Session())
@@ -430,3 +431,56 @@ def test_plan_never_mixes_csc_files(tmp_path):
     wipe = dict(pkg.plan(keep_data=False))
     assert set(keep) == {"BL", "AP", "HOME_CSC"} and keep["HOME_CSC"].name.startswith("HOME_CSC_")
     assert set(wipe) == {"BL", "AP", "CSC"} and wipe["CSC"].name.startswith("CSC_")
+
+
+def test_model_with_dual_sim_suffix():
+    assert versions.normalize_model("SM-S928B/DS") == "SM-S928B"
+    assert versions.normalize_model("sm-a556e/dsn") == "SM-A556E"
+
+
+def test_download_404_retries_then_explains(tmp_path):
+    enc_nonce = base64.b64encode(fus.aes_cbc_encrypt(b"Qwertyuiop123456", fus._KEY_1.encode())).decode()
+
+    class Session:
+        gets = 0
+
+        def post(self, url, data, headers, timeout):
+            return _Resp("", {"NONCE": enc_nonce})
+
+        def get(self, url, headers, stream, timeout):
+            Session.gets += 1
+            r = _Resp(status=404)
+            r.close = lambda: None
+            return r
+
+    c = fus.FUSClient(session=Session())
+    info = fus.BinaryInfo("SM-S928B", "EUX", "V", "SM-S928B_2_20250301123456_abcdefghij.zip.enc4", "/p/", 100, "x" * 16)
+    with pytest.raises(fus.FUSError, match="didn't hand out"):
+        c.download(info, str(tmp_path / "f.zip.enc4"))
+    assert Session.gets == 2  # retried once with a fresh session
+
+
+def test_errors_are_plain_english():
+    import errno as _errno
+
+    import requests
+
+    from bitfire.errors import explain
+
+    cases = [
+        requests.ConnectionError("HTTPSConnectionPool(host='x'): Max retries exceeded"),
+        requests.HTTPError("404 Client Error: Not Found for url: http://x", response=_Resp(status=404)),
+        OSError(_errno.ENOSPC, "No space left on device"),
+        PermissionError(13, "Permission denied"),
+        odin.OdinError("Send part 3/7: phone sent 0 bytes instead of 8"),
+        odin.OdinError("Write SUPER (2/9) failed (phone error -5, auth / signature)"),
+        ValueError("Not a PIT (bad magic)"),
+    ]
+    for e in cases:
+        msg, details = explain(e)
+        assert details
+        for jargon in ("Client Error", "HTTPSConnectionPool", "errno", "bad magic", "instead of 8", "Errno", "url:"):
+            assert jargon not in msg, (e, msg)
+    assert "internet" in explain(cases[0])[0]
+    assert "disk space" in explain(cases[2])[0]
+    assert "signed" in explain(cases[5])[0]

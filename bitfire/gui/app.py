@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from .. import APP_NAME, __version__
 from ..samsung import csc as csc_codes
+from ..errors import FRIENDLY, explain
 from ..samsung import device, fus, odin, package, versions
 from . import icon
 from .style import STYLE
@@ -38,7 +39,7 @@ class Worker(QThread):
     progress = Signal(object, object, str)
     log = Signal(str)
     done = Signal(object)
-    failed = Signal(str)
+    failed = Signal(str, str)  # plain-English message, technical details
 
     def __init__(self, fn, *args):
         super().__init__()
@@ -48,11 +49,22 @@ class Worker(QThread):
     def run(self):
         try:
             self.done.emit(self.fn(self, *self.args))
-        except Exception as e:  # noqa: BLE001 - surfaced to the user
-            if not isinstance(e, (fus.FUSError, fus.Cancelled, device.DeviceError, versions.VersionError,
-                                  package.PackageError, odin.OdinError)):
+        except Exception as e:  # noqa: BLE001 - surfaced to the user in plain English
+            message, details = explain(e)
+            if not isinstance(e, FRIENDLY):
                 traceback.print_exc()
-            self.failed.emit(str(e) or e.__class__.__name__)
+            self.failed.emit(message, details)
+
+
+def show_error(parent, message: str, details: str = "", critical: bool = False) -> None:
+    """A friendly error box; the technical bit is tucked away under "Show Details…"."""
+    box = QMessageBox(parent)
+    box.setWindowTitle(APP_NAME)
+    box.setIcon(QMessageBox.Critical if critical else QMessageBox.Warning)
+    box.setText(message)
+    if details:
+        box.setDetailedText(details)
+    box.exec()
 
 
 class RateMeter:
@@ -276,10 +288,10 @@ class DevicePage(Page):
         self.current.setText(info.firmware)
         self.status.setText(f"✅  Found {info.model} ({info.csc}) - running {info.firmware.split('/')[0]}")
 
-    def _usb_failed(self, msg: str):
+    def _usb_failed(self, msg: str, details: str = ""):
         self.read_btn.setEnabled(True)
         self.status.setText("")
-        QMessageBox.warning(self, APP_NAME, msg)
+        show_error(self, msg, details)
 
     def submit(self):
         try:
@@ -295,7 +307,7 @@ class DevicePage(Page):
                                             "(or click Detect phone), so BitFire only offers upgrades.")
             versions.FirmwareVersion.parse(current).build  # validates
         except (versions.VersionError, fus.FUSError) as e:
-            QMessageBox.warning(self, APP_NAME, str(e))
+            show_error(self, *explain(e))
             return
         self.settings.setValue("model", model)
         self.settings.setValue("csc", csc)
@@ -448,10 +460,13 @@ class UpdatesPage(Page):
         self.status.setText(f"{len(cands)} newer build(s). Pick one and press Download.")
         self._busy(False)
 
-    def _failed(self, msg):
-        self.bar.setRange(0, 100)
+    def _failed(self, msg, details=""):
+        self.bar.setRange(0, 1000)
+        self.bar.setValue(0)
+        self.bar.setFormat("")
         self._busy(False)
         self.status.setText(f"⚠️  {msg}")
+        self.status.setToolTip(details[-2000:])
 
     def download(self):
         c = self._selected()
@@ -645,7 +660,7 @@ class FlashPage(Page):
         try:
             self.pkg = package.FirmwarePackage.load(path)
         except (package.PackageError, OSError) as e:
-            QMessageBox.warning(self, APP_NAME, str(e))
+            show_error(self, *explain(e))
             return
         build = self.pkg.ap_build or "firmware"
         size = _gb(self.pkg.total_size)
@@ -786,15 +801,17 @@ class FlashPage(Page):
                                                 "The first boot after an update can take several minutes. "
                                                 "You can turn Auto Blocker back on once it has started.")
 
-    def _failed(self, msg):
+    def _failed(self, msg, details=""):
         self.cancel_btn.setEnabled(False)
         self.steps.hide()
         self.bar.setRange(0, 1000)
         self.bar.setValue(0)
         self.bar.setFormat("Stopped")
         self._append(f"✗ {msg}")
+        if details:
+            self._append(details)
         self._update_state()
-        QMessageBox.critical(self, APP_NAME, msg)
+        show_error(self, msg, details, critical=True)
 
 
 # --------------------------------------------------------------------------- window

@@ -7,7 +7,7 @@ from PyInstaller.utils.hooks import collect_all
 
 ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
 ASSETS = os.path.join(ROOT, "bitfire", "gui", "assets")
-VERSION = "1.0"
+VERSION = "1.1"
 
 datas, binaries, hiddenimports = [(ASSETS, "bitfire/gui/assets")], [], []
 for pkg in ("libusb_package", "lz4"):

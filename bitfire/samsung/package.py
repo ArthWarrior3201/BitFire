@@ -126,7 +126,7 @@ class ZipMemberSource(Source):
             hdr = f.read(30)
             if hdr[:4] != b"PK\x03\x04":
                 f.close()
-                raise PackageError("The firmware zip is damaged")
+                raise PackageError("The firmware .zip is damaged. Delete it and download it again.")
             name_len, extra_len = struct.unpack("<HH", hdr[26:30])
             return io.BufferedReader(_Slice(f, self.info.header_offset + 30 + name_len + extra_len,
                                             self.info.file_size), 1 << 20)
@@ -150,7 +150,7 @@ class FirmwarePackage:
         try:
             z = zipfile.ZipFile(zip_path)
         except zipfile.BadZipFile as e:
-            raise PackageError(f"{os.path.basename(zip_path)} is not a valid firmware zip") from e
+            raise PackageError(f"{os.path.basename(zip_path)} isn't a Samsung firmware package, or it is damaged. Download it again from the Updates page.") from e
         pkg = cls(origin=zip_path)
         with z:
             for info in z.infolist():
@@ -176,7 +176,7 @@ class FirmwarePackage:
         for p in paths:
             comp = component_of(p)
             if not comp:
-                raise PackageError(f"{os.path.basename(p)} is not a BL/AP/CP/CSC/HOME_CSC firmware file")
+                raise PackageError(f"{os.path.basename(p)} isn't a Samsung firmware file. Choose the firmware .zip instead.")
             pkg.files[comp] = FileSource(p)
         return pkg
 
@@ -223,7 +223,7 @@ class FirmwarePackage:
         BL + AP + CP + CSC       for a factory reset (never HOME_CSC)
         """
         if "AP" not in self.files:
-            raise PackageError("An AP file is required.")
+            raise PackageError("This package has no AP file, so it can't be flashed. Use the complete firmware .zip.")
         csc_key = "HOME_CSC" if keep_data else "CSC"
         if csc_key not in self.files:
             raise PackageError(
@@ -248,7 +248,7 @@ def split_md5_trailer(src: Source | str) -> tuple[int, str | None]:
         tail = f.read()
     m = _MD5_TRAILER.search(tail)
     if not m:
-        raise PackageError(f"{src.name} has no MD5 trailer - it is not an official package")
+        raise PackageError(f"{src.name} isn't an official Samsung firmware file (it has no checksum). Use the .zip from the Updates page.")
     return src.size - (len(tail) - m.start()), m.group(1).decode().lower()
 
 

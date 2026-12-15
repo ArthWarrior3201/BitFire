@@ -278,7 +278,7 @@ class FlashItem:
 def _open_member(tar: tarfile.TarFile, member: tarfile.TarInfo, lz4: bool):
     raw = tar.extractfile(member)
     if raw is None:
-        raise PackageError(f"Cannot read {member.name}")
+        raise PackageError("The firmware file is damaged. Delete it and download it again.")
     if lz4:
         import lz4.frame
 
@@ -324,7 +324,7 @@ def plan_flash(plan: list[tuple[str, Source | str]], pit: list[PitEntry], log: L
                 size = _lz4_size(tar, m) if lz4 else m.size
                 items.append(FlashItem(comp, src, m.name, entry, size, lz4))
     if not items:
-        raise OdinError("Nothing in these files matches this phone's partitions - wrong firmware for this model?")
+        raise OdinError("This firmware doesn't match this phone - it is probably for a different model. Nothing was flashed.")
     return items
 
 
@@ -334,8 +334,8 @@ def verify_packages(plan: list[tuple[str, Source | str]], log: LogFn, progress: 
         log(f"Verifying {comp} checksum…")
         ok = verify_md5(src, (lambda d, t, c=comp: progress(d, t, f"Verifying {c}")) if progress else None, cancel)
         if not ok:
-            raise PackageError(f"{comp} file failed its MD5 check - it is corrupt or modified. "
-                               "BitFire will only flash intact official firmware.")
+            raise PackageError(f"The firmware failed its safety check ({comp} is damaged or was changed). Nothing was "
+                               "flashed. Delete the .zip and download it again.")
 
 
 def wait_for_download_mode(cancel: threading.Event, timeout_s: float = 600) -> None:

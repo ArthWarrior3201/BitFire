@@ -1,8 +1,11 @@
 name: build
 
-# Builds BitFire for Windows and macOS on every push to main.
-# Download the finished builds from the run's "Artifacts" section and attach them to a
-# GitHub Release; the website picks up whatever is in the latest release.
+# Builds BitFire for Windows and macOS on every push to main, then publishes a GitHub Release
+# named after __version__ in bitfire/__init__.py (e.g. v1.1) - only if that version has no
+# release yet, so releases made by hand are never touched. Bump the version to release.
+
+permissions:
+  contents: write
 
 on:
   push:
@@ -68,3 +71,50 @@ jobs:
           name: ${{ matrix.asset }}
           path: ${{ matrix.asset }}
           compression-level: 0
+
+  release:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: ver
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          TAG="v$(python3 -c 'import bitfire; print(bitfire.__version__)')"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"; echo "Release $TAG already exists - leaving it alone."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@v4
+        if: steps.ver.outputs.exists == 'false'
+        with: { path: assets, merge-multiple: true }
+      - uses: softprops/action-gh-release@v2
+        if: steps.ver.outputs.exists == 'false'
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: ${{ steps.ver.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          files: assets/*
+          make_latest: true
+          body: |
+            ## Download
+            | Your computer | File |
+            |---|---|
+            | **Windows 10 / 11** | `BitFire-Windows.exe`: just run it |
+            | **Mac with Apple Silicon (M1–M4)** | `BitFire-macOS-AppleSilicon.zip`: double-click to get **BitFire.app** |
+            | **Intel Mac** | `BitFire-macOS-Intel.zip`: double-click to get **BitFire.app** |
+
+            No installer, no Python.
+
+            ## What's new in ${{ steps.ver.outputs.tag }}
+            * **Fixed:** firmware downloads failing with a 404 from Samsung's download server.
+            * **Fixed:** model numbers shown as `SM-S928B/DS` in *About phone* now work.
+            * **Plain-English errors:** every problem now says what happened and what to do. The technical
+              details are under **Show Details** if you need to report a bug.
+            * If Samsung's session expires between steps, the download signs in again by itself.
+
+            **First launch on a Mac:** open it once, then go to *System Settings › Privacy & Security* and click **Open Anyway**.
+            **Windows SmartScreen:** click *More info › Run anyway*.
