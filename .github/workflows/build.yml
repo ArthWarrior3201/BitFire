@@ -1,8 +1,8 @@
 name: build
 
 # Builds BitFire for Windows and macOS on every push to main, then publishes a GitHub Release
-# named after __version__ in bitfire/__init__.py (e.g. v1.1) - only if that version has no
-# release yet, so releases made by hand are never touched. Bump the version to release.
+# named after __version__ in bitfire/__init__.py (e.g. v1.1). A release this workflow made is
+# refreshed with the new builds; a release made by hand is never touched. Bump the version to release.
 
 permissions:
   contents: write
@@ -40,32 +40,58 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, arch: x64,   asset: BitFire-Windows.exe }
-          - { os: macos-latest,   arch: arm64, asset: BitFire-macOS-AppleSilicon.zip }
-          # Intel Mac build: x64 Python under Rosetta on an Apple Silicon runner
-          - { os: macos-latest,   arch: x64,   asset: BitFire-macOS-Intel.zip }
+          - { os: windows-latest, arch: x64,    asset: BitFire-Windows.exe }
+          - { os: macos-latest,   arch: arm64,  asset: BitFire-macOS-AppleSilicon.zip }
+          # Intel Mac build: python.org's universal Python run as x86_64 under Rosetta
+          - { os: macos-latest,   arch: x86_64, asset: BitFire-macOS-Intel.zip }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
-        with: { python-version: "3.12", architecture: "${{ matrix.arch }}" }
-      - run: pip install ".[dev]"
-      - run: pyinstaller --noconfirm --distpath dist --workpath build packaging/bitfire.spec
+        if: matrix.arch != 'x86_64'
+        with: { python-version: "3.12" }
+      - name: Build (Windows / Apple Silicon)
+        if: matrix.arch != 'x86_64'
+        run: |
+          pip install ".[dev]"
+          pyinstaller --noconfirm --distpath dist --workpath build packaging/bitfire.spec
+
+      - name: Build (Intel Mac, under Rosetta)
+        if: matrix.arch == 'x86_64'
+        run: |
+          softwareupdate --install-rosetta --agree-to-license || true
+          curl -sSLo py.pkg https://www.python.org/ftp/python/3.12.8/python-3.12.8-macos11.pkg
+          sudo installer -pkg py.pkg -target /
+          PY=/Library/Frameworks/Python.framework/Versions/3.12/bin/python3
+          arch -x86_64 "$PY" -m venv venv
+          arch -x86_64 venv/bin/python -c "import platform; m = platform.machine(); print('Python arch:', m); assert m == 'x86_64'"
+          arch -x86_64 venv/bin/python -m pip install --upgrade pip
+          arch -x86_64 venv/bin/python -m pip install ".[dev]"
+          arch -x86_64 venv/bin/python -m PyInstaller --noconfirm --distpath dist --workpath build packaging/bitfire.spec
+
       - name: Name the .exe
         if: runner.os == 'Windows'
         run: Copy-Item dist/BitFire.exe "${{ matrix.asset }}"
+      - name: Check the Mac app is built for the right chip
+        if: runner.os == 'macOS'
+        run: |
+          BIN=dist/BitFire.app/Contents/MacOS/BitFire
+          file "$BIN"
+          file "$BIN" | grep -q "${{ matrix.arch }}" || { echo "::error::Mac app is not ${{ matrix.arch }}"; exit 1; }
+          QT=$(find dist/BitFire.app -name QtCore -type f | head -1)
+          file "$QT"; file "$QT" | grep -q "${{ matrix.arch }}" || { echo "::error::Qt is not ${{ matrix.arch }}"; exit 1; }
       - name: Sign (ad-hoc) and zip the .app
         if: runner.os == 'macOS'
         run: |
-          file dist/BitFire.app/Contents/MacOS/BitFire
           codesign --force --deep --sign - dist/BitFire.app
           ditto -c -k --sequesterRsrc --keepParent dist/BitFire.app "${{ matrix.asset }}"
       - name: Smoke test (the app starts)
         if: runner.os == 'macOS'
         run: |
-          ./dist/BitFire.app/Contents/MacOS/BitFire & PID=$!
-          sleep 20; kill -0 $PID && echo "BitFire is running" && kill $PID
+          arch -${{ matrix.arch }} ./dist/BitFire.app/Contents/MacOS/BitFire & PID=$!
+          sleep 25; kill -0 $PID && echo "BitFire is running" && kill $PID
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
@@ -83,16 +109,23 @@ jobs:
         run: |
           TAG="v$(python3 -c 'import bitfire; print(bitfire.__version__)')"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"; echo "Release $TAG already exists - leaving it alone."
+          AUTHOR=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json author --jq .author.login 2>/dev/null || true)
+          if [ -z "$AUTHOR" ]; then
+            echo "mode=create" >> "$GITHUB_OUTPUT"
+          elif [ "$AUTHOR" = "github-actions[bot]" ] || [ "$AUTHOR" = "github-actions" ]; then
+            echo "mode=refresh" >> "$GITHUB_OUTPUT"; echo "Refreshing the builds in $TAG (made by this workflow)."
           else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "mode=skip" >> "$GITHUB_OUTPUT"; echo "$TAG was made by $AUTHOR - leaving it alone."
           fi
       - uses: actions/download-artifact@v4
-        if: steps.ver.outputs.exists == 'false'
+        if: steps.ver.outputs.mode != 'skip'
         with: { path: assets, merge-multiple: true }
+      - name: Replace the builds in the existing release
+        if: steps.ver.outputs.mode == 'refresh'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release upload "${{ steps.ver.outputs.tag }}" assets/* --clobber --repo "$GITHUB_REPOSITORY"
       - uses: softprops/action-gh-release@v2
-        if: steps.ver.outputs.exists == 'false'
+        if: steps.ver.outputs.mode == 'create'
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: ${{ steps.ver.outputs.tag }}
